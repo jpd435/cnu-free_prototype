@@ -16,10 +16,10 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { avatarClassFromName } from './src/seed.js';
 import { parseScheduleTitle } from './src/time.js';
-import { hashPassword } from './db/init.js';
+import { hashPassword, verifyPassword } from './db/init.js';
 import { getDbClient } from './db/client.js';
 
-export { hashPassword };
+export { hashPassword, verifyPassword };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -255,6 +255,31 @@ function stripPasswordHash(user) {
   return safeUser;
 }
 
+function extractBearerToken(req) {
+  const headers = req?.headers || {};
+  const authHeader = headers.authorization ?? headers.Authorization ?? '';
+  if (typeof authHeader !== 'string') return '';
+  const match = authHeader.trim().match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : '';
+}
+
+async function requireAuthSession(req, res, db) {
+  const token = extractBearerToken(req);
+  if (!token) {
+    sendJson(res, 401, { ok: false, error: 'Authentication required (missing Bearer token)' });
+    return null;
+  }
+  const session = await db.getSession(token);
+  if (!session || !session.userId) {
+    sendJson(res, 401, { ok: false, error: 'Invalid or expired session token' });
+    return null;
+  }
+  return {
+    ...session,
+    userId: String(session.userId).trim().toLowerCase()
+  };
+}
+
 /* --------------------------------------------------------------------------
    API Route Dispatcher
    -------------------------------------------------------------------------- */
@@ -317,8 +342,13 @@ export async function handleApiRequest(req, res) {
       entries: []
     });
 
-    const token = crypto.randomBytes(24).toString('hex');
-    return sendJson(res, 201, { ok: true, user: stripPasswordHash(newUser), token });
+    const session = await db.createSession(newUser.id);
+    return sendJson(res, 201, {
+      ok: true,
+      user: stripPasswordHash(newUser),
+      entries: newUser.entries || [],
+      token: session.token
+    });
   }
 
   // 2. POST /api/auth/login
@@ -328,16 +358,22 @@ export async function handleApiRequest(req, res) {
     const password = String(body.password || '');
 
     const user = await db.findUserByLogin(query);
-    if (!user || !user.passwordHash || user.passwordHash !== hashPassword(password)) {
+    const verification = verifyPassword(password, user?.passwordHash);
+    if (!user || !verification.valid) {
       return sendJson(res, 401, { ok: false, error: 'Invalid username or password' });
     }
 
-    const token = crypto.randomBytes(24).toString('hex');
+    if (verification.needsUpgrade) {
+      const upgradedHash = hashPassword(password);
+      await db.updateUser(user.id, { passwordHash: upgradedHash });
+    }
+
+    const session = await db.createSession(user.id);
     return sendJson(res, 200, {
       ok: true,
       user: stripPasswordHash(user),
       entries: user.entries || [],
-      token
+      token: session.token
     });
   }
 
@@ -460,10 +496,12 @@ export async function handleApiRequest(req, res) {
       });
     }
 
+    const session = await db.createSession(userRecord.id);
     return sendJson(res, 200, {
       ok: true,
       user: stripPasswordHash(userRecord),
       entries: userRecord.entries || [],
+      token: session.token,
       isNewUser
     });
   }
@@ -479,9 +517,14 @@ export async function handleApiRequest(req, res) {
     return sendJson(res, 200, { ok: true, user: stripPasswordHash(user) });
   }
 
-  // 4. DELETE /api/users/:userId (Durable Account Deletion - returns 200 or 404)
+  // 4. DELETE /api/users/:userId (Durable Account Deletion - enforces Bearer ownership)
   if (userMatch && method === 'DELETE') {
+    const auth = await requireAuthSession(req, res, db);
+    if (!auth) return true;
     const uId = decodeURIComponent(userMatch[1]).toLowerCase();
+    if (auth.userId !== uId) {
+      return sendJson(res, 403, { ok: false, error: 'Forbidden: cannot delete another user account' });
+    }
     const { deleted } = await db.deleteUser(uId);
     if (!deleted) {
       return sendJson(res, 404, { ok: false, error: 'User not found' });
@@ -503,6 +546,11 @@ export async function handleApiRequest(req, res) {
     }
 
     if (method === 'PUT') {
+      const auth = await requireAuthSession(req, res, db);
+      if (!auth) return true;
+      if (auth.userId !== uId) {
+        return sendJson(res, 403, { ok: false, error: "Forbidden: cannot modify another user's schedule" });
+      }
       const body = await parseJsonBody(req);
       if (!Array.isArray(body.entries)) {
         return sendJson(res, 400, { ok: false, error: 'Entries array is required' });
@@ -517,9 +565,17 @@ export async function handleApiRequest(req, res) {
 
   // 6. POST /api/share-links (Cryptographically secure 128-bit unguessable tokens - P0 Fix #3, #4)
   if (method === 'POST' && pathname === '/api/share-links') {
+    const auth = await requireAuthSession(req, res, db);
+    if (!auth) return true;
     const body = await parseJsonBody(req);
-    const ownerId = String(body.ownerId || 'francis').toLowerCase();
-    const owner = await db.getUserById(ownerId);
+    const requestedOwnerId =
+      body.ownerId !== undefined && body.ownerId !== null && String(body.ownerId).trim() !== ''
+        ? String(body.ownerId).trim().toLowerCase()
+        : auth.userId;
+    if (requestedOwnerId !== auth.userId) {
+      return sendJson(res, 403, { ok: false, error: 'Forbidden: cannot create a share link for another user' });
+    }
+    const owner = await db.getUserById(auth.userId);
     if (!owner) {
       return sendJson(res, 404, { ok: false, error: 'Owner user not found' });
     }
@@ -639,10 +695,19 @@ export async function handleApiRequest(req, res) {
     });
   }
 
-  // 8. DELETE /api/share-links/:token (Server-side revocation - returns 200, 404, or 410)
+  // 8. DELETE /api/share-links/:token (Server-side revocation - enforces Bearer ownership)
   const revokeMatch = pathname.match(/^\/api\/share-links\/([^/]+)$/);
   if (revokeMatch && method === 'DELETE') {
+    const auth = await requireAuthSession(req, res, db);
+    if (!auth) return true;
     const token = decodeURIComponent(revokeMatch[1]);
+    const existingLink = await db.getShareLinkByToken(token);
+    if (!existingLink) {
+      return sendJson(res, 404, { ok: false, error: 'Share link not found' });
+    }
+    if (String(existingLink.ownerId || '').toLowerCase() !== auth.userId) {
+      return sendJson(res, 403, { ok: false, error: "Forbidden: cannot revoke another user's share link" });
+    }
     const revokeRes = await db.revokeShareLink(token);
     if (!revokeRes.found) {
       return sendJson(res, 404, { ok: false, error: 'Share link not found' });

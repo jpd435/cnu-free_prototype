@@ -18,8 +18,59 @@ const __dirname = path.dirname(__filename);
 export const SCHEMA_SQL_PATH = path.join(__dirname, 'schema.sql');
 export const SCHEMA_SQL = fs.readFileSync(SCHEMA_SQL_PATH, 'utf8');
 
-export function hashPassword(password) {
+const SCRYPT_KEYLEN = 64;
+
+export function hashLegacySha256(password) {
   return crypto.createHash('sha256').update(String(password || '')).digest('hex');
+}
+
+export function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(password || ''), salt, SCRYPT_KEYLEN).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function isLegacyPasswordHash(storedHash) {
+  return typeof storedHash === 'string' && /^[a-f0-9]{64}$/i.test(storedHash);
+}
+
+export function verifyPassword(password, storedHash) {
+  if (typeof storedHash !== 'string' || !storedHash) {
+    return { valid: false, needsUpgrade: false };
+  }
+  const plain = String(password || '');
+
+  if (storedHash.startsWith('scrypt$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3 || !parts[1] || !parts[2]) {
+      return { valid: false, needsUpgrade: false };
+    }
+    const [, salt, expectedHex] = parts;
+    if (!/^[a-f0-9]+$/i.test(expectedHex) || expectedHex.length % 2 !== 0) {
+      return { valid: false, needsUpgrade: false };
+    }
+    const expectedBuf = Buffer.from(expectedHex, 'hex');
+    const derivedBuf = crypto.scryptSync(plain, salt, expectedBuf.length);
+    if (derivedBuf.length !== expectedBuf.length) {
+      return { valid: false, needsUpgrade: false };
+    }
+    return {
+      valid: crypto.timingSafeEqual(derivedBuf, expectedBuf),
+      needsUpgrade: false
+    };
+  }
+
+  if (isLegacyPasswordHash(storedHash)) {
+    const legacyHex = hashLegacySha256(plain);
+    const expectedBuf = Buffer.from(storedHash, 'hex');
+    const actualBuf = Buffer.from(legacyHex, 'hex');
+    const valid =
+      expectedBuf.length === actualBuf.length &&
+      crypto.timingSafeEqual(actualBuf, expectedBuf);
+    return { valid, needsUpgrade: valid };
+  }
+
+  return { valid: false, needsUpgrade: false };
 }
 
 /**

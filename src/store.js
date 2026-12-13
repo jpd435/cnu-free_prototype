@@ -155,6 +155,27 @@ function sanitizeStateForStorage(state) {
   };
 }
 
+function getApiAuthHeaders(extraHeaders = {}, tokenOverride = undefined) {
+  const headers = { ...extraHeaders };
+  const token = tokenOverride !== undefined ? tokenOverride : _state?.session?.apiToken;
+  if (typeof token === 'string' && token.trim()) {
+    headers.Authorization = `Bearer ${token.trim()}`;
+  }
+  return headers;
+}
+
+function saveApiTokenForUser(expectedUserId, token) {
+  const cleanToken = typeof token === 'string' ? token.trim() : '';
+  if (!cleanToken) return;
+  if (!_state?.session?.loggedIn) return;
+  if (expectedUserId && _state.session.userId !== expectedUserId) return;
+  _state.session = {
+    ..._state.session,
+    apiToken: cleanToken
+  };
+  persistStateBeforeEmit(_state);
+}
+
 function syncScheduleToServer(userId, entries = []) {
   if (!userId || typeof fetch !== 'function') return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
@@ -162,7 +183,7 @@ function syncScheduleToServer(userId, entries = []) {
     Promise.resolve(
       fetch(`/api/schedules/${encodeURIComponent(userId)}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ entries: Array.isArray(entries) ? entries : [] })
       })
     ).catch(() => {
@@ -2040,6 +2061,14 @@ export const repo = {
     const preUndoSnapshot = cloneState(_state);
 
     _state = ensureScheduleRevs(cloneState(last.snapshot));
+    if (
+      preUndoSnapshot.session?.apiToken &&
+      _state.session?.loggedIn &&
+      _state.session.userId === preUndoSnapshot.session.userId &&
+      !_state.session.apiToken
+    ) {
+      _state.session.apiToken = preUndoSnapshot.session.apiToken;
+    }
 
     let changeEvent = null;
     if (last.scheduleMeta) {
@@ -2329,22 +2358,32 @@ export const repo = {
             loggedIn: true,
             userId: cleanUsername,
             onboarding: true,
-            signedOutNotice: false
+            signedOutNotice: false,
+            apiToken: null
           };
 
           // Register on backend server if available (P0 Fix #1)
           if (typeof fetch !== 'undefined') {
-            fetch('/api/auth/register', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                username: cleanUsername,
-                email: newAccount.email,
-                password: form.password,
-                firstName,
-                lastName
+            Promise.resolve(
+              fetch('/api/auth/register', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  username: cleanUsername,
+                  email: newAccount.email,
+                  password: form.password,
+                  firstName,
+                  lastName
+                })
               })
-            }).catch(() => {});
+            )
+              .then((res) => (res?.ok && typeof res.json === 'function' ? res.json() : null))
+              .then((data) => {
+                if (data?.ok && data?.token) {
+                  saveApiTokenForUser(cleanUsername, data.token);
+                }
+              })
+              .catch(() => {});
           }
 
           result = { ok: true, mode: 'create', nextScreen: '28' };
@@ -2408,24 +2447,35 @@ export const repo = {
           _state.ownerScheduleRev[account.id] = (_state.ownerScheduleRev[account.id] || 1) + 1;
           invalidateSelectorsForChange({ ownerId: account.id });
 
+          const loginUserId = _state.user.id;
           const hasZeroClasses = (_state.user.entries || []).length === 0;
           _state.session = {
             loggedIn: true,
-            userId: _state.user.id,
+            userId: loginUserId,
             onboarding: hasZeroClasses,
-            signedOutNotice: false
+            signedOutNotice: false,
+            apiToken: null
           };
 
           // Login on backend if available (P0 Fix #1)
           if (typeof fetch !== 'undefined') {
-            fetch('/api/auth/login', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                username: cleanUsername,
-                password: form.password
+            Promise.resolve(
+              fetch('/api/auth/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  username: cleanUsername,
+                  password: form.password
+                })
               })
-            }).catch(() => {});
+            )
+              .then((res) => (res?.ok && typeof res.json === 'function' ? res.json() : null))
+              .then((data) => {
+                if (data?.ok && data?.token) {
+                  saveApiTokenForUser(loginUserId, data.token);
+                }
+              })
+              .catch(() => {});
           }
 
           result = { ok: true, mode: 'signin', nextScreen: hasZeroClasses ? '28' : '1' };
@@ -2513,11 +2563,18 @@ export const repo = {
         invalidateSelectorsForChange({ ownerId: userId });
 
         const hasZeroClasses = resolvedEntries.length === 0;
+        const incomingToken =
+          typeof payload.token === 'string' && payload.token.trim()
+            ? payload.token.trim()
+            : typeof payload.apiToken === 'string' && payload.apiToken.trim()
+            ? payload.apiToken.trim()
+            : null;
         _state.session = {
           loggedIn: true,
           userId: _state.user.id,
           onboarding: hasZeroClasses,
-          signedOutNotice: false
+          signedOutNotice: false,
+          apiToken: incomingToken
         };
         _state.ui.googleAuthError = null;
         _state.ui.googleAuthLoading = false;
@@ -2536,7 +2593,8 @@ export const repo = {
           loggedIn: false,
           userId: null,
           onboarding: false,
-          signedOutNotice: true
+          signedOutNotice: true,
+          apiToken: null
         };
         result = { ok: true, nextScreen: '26' };
         break;
@@ -2544,6 +2602,7 @@ export const repo = {
 
       case 'DELETE_ACCOUNT': {
         const userIdToDelete = _state.user?.id;
+        const apiTokenToUse = _state.session?.apiToken || null;
         if (userIdToDelete) {
           _inMemoryCredentialVerifiers.delete(userIdToDelete);
         }
@@ -2554,7 +2613,8 @@ export const repo = {
         // Call backend durable deletion transaction (P1 Fix #7)
         if (userIdToDelete && typeof fetch !== 'undefined') {
           fetch(`/api/users/${encodeURIComponent(userIdToDelete)}`, {
-            method: 'DELETE'
+            method: 'DELETE',
+            headers: getApiAuthHeaders({}, apiTokenToUse)
           }).catch(() => {});
         }
 
@@ -2563,7 +2623,8 @@ export const repo = {
           loggedIn: false,
           userId: null,
           onboarding: false,
-          signedOutNotice: false
+          signedOutNotice: false,
+          apiToken: null
         };
         _state = wiped;
         _selectorCache.clear();
@@ -3300,7 +3361,7 @@ export const repo = {
         if (typeof fetch !== 'undefined') {
           fetch('/api/share-links', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
               token,
               ownerId: _state.user.id,
@@ -3328,7 +3389,8 @@ export const repo = {
           link.revoked = true;
           if (typeof fetch !== 'undefined') {
             fetch(`/api/share-links/${encodeURIComponent(link.token || link.id)}`, {
-              method: 'DELETE'
+              method: 'DELETE',
+              headers: getApiAuthHeaders()
             }).catch(() => {});
           }
         }

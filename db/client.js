@@ -8,6 +8,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { buildSeedRecords, seedDatabaseIfEmpty } from './init.js';
@@ -18,6 +19,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_DATA_DIR = path.join(__dirname, '..', 'data');
 const DEFAULT_DB_FILE = path.join(DEFAULT_DATA_DIR, 'db.json');
+const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /* --------------------------------------------------------------------------
    Row Mappers (Postgres <-> App Domain Shapes)
@@ -90,6 +92,16 @@ function mapShareLinkRow(row) {
     expiryDays: Number(row.expiry_days ?? 7),
     revoked: Boolean(row.revoked),
     createdAt: Number(row.created_at)
+  };
+}
+
+function mapSessionRow(row) {
+  if (!row) return null;
+  return {
+    token: row.token,
+    userId: String(row.user_id || '').trim().toLowerCase(),
+    createdAt: Number(row.created_at),
+    expiresAt: Number(row.expires_at)
   };
 }
 
@@ -250,7 +262,8 @@ export function createPostgresAdapter({ databaseUrl = '', pool: providedPool = n
              first_name = COALESCE($4, first_name),
              last_name = COALESCE($5, last_name),
              name = COALESCE($6, name),
-             avatar_class = COALESCE($7, avatar_class)
+             avatar_class = COALESCE($7, avatar_class),
+             password_hash = COALESCE($8, password_hash)
          WHERE id = $1
          RETURNING id, username, email, password_hash, google_sub, first_name, last_name, name, avatar_class, created_at`,
         [
@@ -260,7 +273,8 @@ export function createPostgresAdapter({ databaseUrl = '', pool: providedPool = n
           updates.firstName ?? null,
           updates.lastName ?? null,
           updates.name ?? null,
-          updates.avatarClass ?? null
+          updates.avatarClass ?? null,
+          updates.passwordHash ?? null
         ]
       );
       const row = res.rows?.[0];
@@ -405,6 +419,65 @@ export function createPostgresAdapter({ databaseUrl = '', pool: providedPool = n
       };
     },
 
+    async createSession(userId, { token = null, ttlMs = DEFAULT_SESSION_TTL_MS } = {}) {
+      await ensureReady();
+      const cleanUserId = String(userId || '').trim().toLowerCase();
+      const sessionToken =
+        typeof token === 'string' && token.trim()
+          ? token.trim()
+          : crypto.randomBytes(32).toString('hex');
+      const createdAt = Date.now();
+      const expiresAt = createdAt + Number(ttlMs || DEFAULT_SESSION_TTL_MS);
+      const res = await pool.query(
+        `INSERT INTO sessions (token, user_id, created_at, expires_at)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (token) DO UPDATE SET
+           user_id = EXCLUDED.user_id,
+           created_at = EXCLUDED.created_at,
+           expires_at = EXCLUDED.expires_at
+         RETURNING token, user_id, created_at, expires_at`,
+        [sessionToken, cleanUserId, createdAt, expiresAt]
+      );
+      return mapSessionRow(
+        res.rows?.[0] || {
+          token: sessionToken,
+          user_id: cleanUserId,
+          created_at: createdAt,
+          expires_at: expiresAt
+        }
+      );
+    },
+
+    async getSession(token) {
+      await ensureReady();
+      const cleanToken = String(token || '').trim();
+      if (!cleanToken) return null;
+      const res = await pool.query(
+        `SELECT token, user_id, created_at, expires_at
+         FROM sessions
+         WHERE token = $1
+         LIMIT 1`,
+        [cleanToken]
+      );
+      const mapped = mapSessionRow(res.rows?.[0]);
+      if (!mapped) return null;
+      if (Date.now() > mapped.expiresAt) {
+        try {
+          await pool.query('DELETE FROM sessions WHERE token = $1', [cleanToken]);
+        } catch (_e) {}
+        return null;
+      }
+      return mapped;
+    },
+
+    async deleteSession(token) {
+      await ensureReady();
+      const cleanToken = String(token || '').trim();
+      if (!cleanToken) return { deleted: false };
+      const res = await pool.query('DELETE FROM sessions WHERE token = $1 RETURNING token', [cleanToken]);
+      return { deleted: (res.rowCount || res.rows?.length || 0) > 0 };
+    },
+
     async close() {
       if (!providedPool && typeof pool.end === 'function') {
         await pool.end();
@@ -443,6 +516,8 @@ export function createLocalFileAdapter({ dbFile = DEFAULT_DB_FILE } = {}) {
         const raw = fs.readFileSync(dbFile, 'utf8');
         _db = JSON.parse(raw);
         if (_db && typeof _db === 'object' && _db.users) {
+          if (!_db.shareLinks || typeof _db.shareLinks !== 'object') _db.shareLinks = {};
+          if (!_db.sessions || typeof _db.sessions !== 'object') _db.sessions = {};
           return _db;
         }
       } catch (_e) {
@@ -485,6 +560,7 @@ export function createLocalFileAdapter({ dbFile = DEFAULT_DB_FILE } = {}) {
     _db = {
       users,
       shareLinks: {},
+      sessions: {},
       groups,
       createdAt: Date.now()
     };
@@ -590,6 +666,13 @@ export function createLocalFileAdapter({ dbFile = DEFAULT_DB_FILE } = {}) {
           delete db.shareLinks[token];
         }
       }
+      if (db.sessions && typeof db.sessions === 'object') {
+        for (const [sessToken, sess] of Object.entries(db.sessions)) {
+          if (String(sess?.userId || '').toLowerCase() === id) {
+            delete db.sessions[sessToken];
+          }
+        }
+      }
       saveDatabase(db);
       return { deleted: true };
     },
@@ -665,6 +748,59 @@ export function createLocalFileAdapter({ dbFile = DEFAULT_DB_FILE } = {}) {
       existing.revoked = true;
       saveDatabase(db);
       return { found: true, alreadyRevoked: false, expired: false, link: existing };
+    },
+
+    async createSession(userId, { token = null, ttlMs = DEFAULT_SESSION_TTL_MS } = {}) {
+      const db = getDatabase();
+      if (!db.sessions || typeof db.sessions !== 'object') {
+        db.sessions = {};
+      }
+      const cleanUserId = String(userId || '').trim().toLowerCase();
+      const sessionToken =
+        typeof token === 'string' && token.trim()
+          ? token.trim()
+          : crypto.randomBytes(32).toString('hex');
+      const createdAt = Date.now();
+      const expiresAt = createdAt + Number(ttlMs || DEFAULT_SESSION_TTL_MS);
+      const record = {
+        token: sessionToken,
+        userId: cleanUserId,
+        createdAt,
+        expiresAt
+      };
+      db.sessions[sessionToken] = record;
+      saveDatabase(db);
+      return record;
+    },
+
+    async getSession(token) {
+      const db = getDatabase();
+      const cleanToken = String(token || '').trim();
+      if (!cleanToken || !db.sessions) return null;
+      const record = db.sessions[cleanToken] || null;
+      if (!record) return null;
+      if (Date.now() > Number(record.expiresAt)) {
+        delete db.sessions[cleanToken];
+        saveDatabase(db);
+        return null;
+      }
+      return {
+        token: record.token,
+        userId: String(record.userId || '').trim().toLowerCase(),
+        createdAt: Number(record.createdAt),
+        expiresAt: Number(record.expiresAt)
+      };
+    },
+
+    async deleteSession(token) {
+      const db = getDatabase();
+      const cleanToken = String(token || '').trim();
+      if (!cleanToken || !db.sessions || !db.sessions[cleanToken]) {
+        return { deleted: false };
+      }
+      delete db.sessions[cleanToken];
+      saveDatabase(db);
+      return { deleted: true };
     },
 
     async close() {}

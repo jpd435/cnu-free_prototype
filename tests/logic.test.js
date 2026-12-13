@@ -34,7 +34,7 @@ import { repo, selectFriendsAvailability, generateSecureToken, STORAGE_KEY } fro
 import { storageBridge } from '../src/native.js';
 import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase } from '../server.js';
 import { createDatabaseClient } from '../db/client.js';
-import { buildSeedRecords, seedDatabaseIfEmpty } from '../db/init.js';
+import { buildSeedRecords, seedDatabaseIfEmpty, hashPassword, hashLegacySha256, verifyPassword } from '../db/init.js';
 import vercelApiHandler from '../api/[...route].js';
 import { isPublicShareRoute, reconcileLaunchRoute } from '../src/main.js';
 
@@ -479,6 +479,20 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       return { req, res };
     }
 
+    async function loginForToken(username = 'francis', password = 'password123') {
+      const { req, res } = createMockReqRes({
+        method: 'POST',
+        url: '/api/auth/login',
+        body: { username, password }
+      });
+      await handleApiRequest(req, res);
+      expect(res.getStatus()).toBe(200);
+      const body = res.getBody();
+      expect(typeof body.token).toBe('string');
+      expect(body.token.length).toBeGreaterThanOrEqual(32);
+      return body.token;
+    }
+
     it('Fix 1 (P0) — Real REST backend handles accounts, schedules, and transactional storage', async () => {
       resetDatabase();
       const db = getDatabase();
@@ -504,6 +518,9 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       const regData = regRes.getBody();
       expect(regData.ok).toBe(true);
       expect(regData.user.username).toBe('johndoe');
+      expect(regData.entries).toEqual([]);
+      expect(typeof regData.token).toBe('string');
+      const johnHeaders = { Authorization: `Bearer ${regData.token}` };
 
       // Schedule isolation: john doe initially has zero entries
       const { req: schedReq, res: schedRes } = createMockReqRes({
@@ -525,6 +542,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       const { req: putReq, res: putRes } = createMockReqRes({
         method: 'PUT',
         url: '/api/schedules/johndoe',
+        headers: johnHeaders,
         body: { entries: [newClass] }
       });
       await handleApiRequest(putReq, putRes);
@@ -542,7 +560,8 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       // Durable account deletion via DELETE /api/users/:userId
       const { req: delReq, res: delRes } = createMockReqRes({
         method: 'DELETE',
-        url: '/api/users/johndoe'
+        url: '/api/users/johndoe',
+        headers: johnHeaders
       });
       await handleApiRequest(delReq, delRes);
       expect(delRes.getStatus()).toBe(200);
@@ -662,9 +681,12 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
 
       // Server-side enforcement of expiration and revocation
       resetDatabase();
+      const francisToken = await loginForToken('francis', 'password123');
+      const authHeaders = { Authorization: `Bearer ${francisToken}` };
       const { req: createReq, res: createRes } = createMockReqRes({
         method: 'POST',
         url: '/api/share-links',
+        headers: authHeaders,
         body: {
           ownerId: 'francis',
           audience: 'full',
@@ -688,7 +710,8 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       // Revoke link via DELETE /api/share-links/:token
       const { req: revReq, res: revRes } = createMockReqRes({
         method: 'DELETE',
-        url: `/api/share-links/${token}`
+        url: `/api/share-links/${token}`,
+        headers: authHeaders
       });
       await handleApiRequest(revReq, revRes);
       expect(revRes.getStatus()).toBe(200);
@@ -916,9 +939,12 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(sentBody.token).toBe(clientToken);
 
       // Server accepts client-generated token and stores under the exact same key
+      const francisToken = await loginForToken('francis', 'password123');
+      const authHeaders = { Authorization: `Bearer ${francisToken}` };
       const { req: createReq, res: createRes } = createMockReqRes({
         method: 'POST',
         url: '/api/share-links',
+        headers: authHeaders,
         body: sentBody
       });
       await handleApiRequest(createReq, createRes);
@@ -938,7 +964,8 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       // DELETE /api/share-links/:token revokes the exact same token
       const { req: delReq, res: delRes } = createMockReqRes({
         method: 'DELETE',
-        url: `/api/share-links/${clientToken}`
+        url: `/api/share-links/${clientToken}`,
+        headers: authHeaders
       });
       await handleApiRequest(delReq, delRes);
       expect(delRes.getStatus()).toBe(200);
@@ -955,6 +982,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       const { req: badTokReq, res: badTokRes } = createMockReqRes({
         method: 'POST',
         url: '/api/share-links',
+        headers: authHeaders,
         body: { ownerId: 'francis', token: 'not-valid-token!', audience: 'free_busy', expiryDays: 7 }
       });
       await handleApiRequest(badTokReq, badTokRes);
@@ -963,11 +991,14 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
 
     it('Share-link privacy filtering — free_busy strips details without 9–5 filtering, specific_hours filters and strips, Screen 38 aligns rail/status/CTA', async () => {
       resetDatabase();
+      const francisToken = await loginForToken('francis', 'password123');
+      const authHeaders = { Authorization: `Bearer ${francisToken}` };
 
       // 1. free_busy link: keeps all 17 Francis entries (including 8:00 AM and 6:00 PM) and strips class details
       const { req: fbCreateReq, res: fbCreateRes } = createMockReqRes({
         method: 'POST',
         url: '/api/share-links',
+        headers: authHeaders,
         body: { ownerId: 'francis', audience: 'free_busy', expiryDays: 7, hoursStart: 540, hoursEnd: 1020 }
       });
       await handleApiRequest(fbCreateReq, fbCreateRes);
@@ -996,6 +1027,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       const { req: fullCreateReq, res: fullCreateRes } = createMockReqRes({
         method: 'POST',
         url: '/api/share-links',
+        headers: authHeaders,
         body: { ownerId: 'francis', audience: 'full', expiryDays: 7, hoursStart: 540, hoursEnd: 1020 }
       });
       await handleApiRequest(fullCreateReq, fullCreateRes);
@@ -1015,6 +1047,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       const { req: shCreateReq, res: shCreateRes } = createMockReqRes({
         method: 'POST',
         url: '/api/share-links',
+        headers: authHeaders,
         body: { ownerId: 'francis', audience: 'specific_hours', expiryDays: 7, hoursStart: 540, hoursEnd: 1020 }
       });
       await handleApiRequest(shCreateReq, shCreateRes);
@@ -1526,6 +1559,8 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         expect(firstBody.user.googleSub).toBe('google-sub-001');
         expect(firstBody.user.passwordHash).toBeUndefined();
         expect(firstBody.entries).toEqual([]);
+        expect(typeof firstBody.token).toBe('string');
+        expect(firstBody.token.length).toBeGreaterThanOrEqual(32);
 
         // Second login for same user returns isNewUser: false and preserves saved entries
         getDatabase().users[firstBody.user.id].entries = [
@@ -1540,12 +1575,14 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         expect(secondRes.getStatus()).toBe(200);
         expect(secondRes.getBody().isNewUser).toBe(false);
         expect(secondRes.getBody().entries).toHaveLength(1);
+        expect(typeof secondRes.getBody().token).toBe('string');
 
-        // 5. Store GOOGLE_AUTH_SUCCESS isolates account without password and routes 0 entries -> 28, >0 entries -> 1
+        // 5. Store GOOGLE_AUTH_SUCCESS isolates account without password, saves apiToken, and routes 0 entries -> 28, >0 entries -> 1
         const storeNewRes = repo.dispatch('GOOGLE_AUTH_SUCCESS', {
           user: firstBody.user,
           entries: [],
-          isNewUser: true
+          isNewUser: true,
+          token: firstBody.token
         });
         expect(storeNewRes.ok).toBe(true);
         expect(storeNewRes.nextScreen).toBe('28');
@@ -1553,6 +1590,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         expect(stAfterNew.session.loggedIn).toBe(true);
         expect(stAfterNew.session.onboarding).toBe(true);
         expect(stAfterNew.session.signedOutNotice).toBe(false);
+        expect(stAfterNew.session.apiToken).toBe(firstBody.token);
         expect(stAfterNew.user.email).toBe('elena.reyes@cnu.edu.ph');
         expect('password' in stAfterNew.accounts[stAfterNew.user.id]).toBe(false);
         expect(stAfterNew.accounts.francis.entries).toHaveLength(17);
@@ -1560,11 +1598,13 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         const storeReturningRes = repo.dispatch('GOOGLE_AUTH_SUCCESS', {
           user: secondRes.getBody().user,
           entries: secondRes.getBody().entries,
-          isNewUser: false
+          isNewUser: false,
+          token: secondRes.getBody().token
         });
         expect(storeReturningRes.ok).toBe(true);
         expect(storeReturningRes.nextScreen).toBe('1');
         expect(repo.getState().session.onboarding).toBe(false);
+        expect(repo.getState().session.apiToken).toBe(secondRes.getBody().token);
         expect(repo.getState().user.entries).toHaveLength(1);
 
         // 6. Screens 26 & 27 render Continue with Google button, divider, and inline error without <img>
@@ -1598,6 +1638,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       // 3. Postgres adapter + idempotent seedDatabaseIfEmpty on empty vs populated DB
       const executedQueries = [];
       let fakeUsersCount = 0;
+      const mockPgSessions = new Map();
       const mockPgPool = {
         async connect() {
           return {
@@ -1609,6 +1650,24 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
               if (sql.startsWith('INSERT INTO users')) {
                 fakeUsersCount += 1;
                 return { rows: [{ id: params[0], username: params[1] }], rowCount: 1 };
+              }
+              if (sql.includes('INSERT INTO sessions')) {
+                const row = {
+                  token: params[0],
+                  user_id: params[1],
+                  created_at: String(params[2]),
+                  expires_at: String(params[3])
+                };
+                mockPgSessions.set(params[0], row);
+                return { rows: [row], rowCount: 1 };
+              }
+              if (sql.startsWith('DELETE FROM sessions')) {
+                const existed = mockPgSessions.delete(params[0]);
+                return { rows: existed ? [{ token: params[0] }] : [], rowCount: existed ? 1 : 0 };
+              }
+              if (sql.includes('SELECT') && sql.includes('FROM sessions') && sql.includes('WHERE token = $1')) {
+                const found = mockPgSessions.get(params[0]);
+                return { rows: found ? [found] : [] };
               }
               if (sql.includes('FROM share_links') && sql.includes('WHERE token = $1')) {
                 return {
@@ -1647,6 +1706,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(firstSeed.userCount).toBe(11);
       expect(firstSeed.entryCount).toBe(146);
       expect(executedQueries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS users'))).toBe(true);
+      expect(executedQueries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS sessions'))).toBe(true);
       expect(executedQueries.some((q) => q.sql === 'COMMIT')).toBe(true);
 
       // Re-running on non-empty DB must be a no-op (never overwrites user edits)
@@ -1658,7 +1718,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         .filter((q) => q.sql.startsWith('INSERT INTO'));
       expect(secondRunInserts).toHaveLength(0);
 
-      // Postgres adapter row mapping (BIGINT string -> Number)
+      // Postgres adapter row mapping (BIGINT string -> Number) for share_links & sessions
       const pgClient = createDatabaseClient({ pool: mockPgPool });
       expect(pgClient.mode).toBe('postgres');
       const mappedLink = await pgClient.getShareLinkByToken('abcdef0123456789');
@@ -1666,8 +1726,19 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(typeof mappedLink.expiresAt).toBe('number');
       expect(typeof mappedLink.createdAt).toBe('number');
 
+      const pgSess = await pgClient.createSession('francis');
+      expect(pgSess.userId).toBe('francis');
+      expect(typeof pgSess.expiresAt).toBe('number');
+      const loadedPgSess = await pgClient.getSession(pgSess.token);
+      expect(loadedPgSess.userId).toBe('francis');
+      const delPgSess = await pgClient.deleteSession(pgSess.token);
+      expect(delPgSess.deleted).toBe(true);
+      expect(await pgClient.getSession(pgSess.token)).toBeNull();
+
       // 4. PUT /api/schedules/:userId + GET /api/schedules/:userId persistence
       resetDatabase();
+      const francisToken = await loginForToken('francis', 'password123');
+      const francisHeaders = { Authorization: `Bearer ${francisToken}` };
       const customEntries = [
         { id: 'c1', title: 'Distributed Systems (CS401)', day: 0, days: [0], start: 600, end: 690 },
         { id: 'c2', title: 'Database Internals (CS402)', day: 2, days: [2], start: 780, end: 870 }
@@ -1675,6 +1746,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       const { req: putReq, res: putRes } = createMockReqRes({
         method: 'PUT',
         url: '/api/schedules/francis',
+        headers: francisHeaders,
         body: { entries: customEntries }
       });
       await handleRequest(putReq, putRes);
@@ -1690,17 +1762,19 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(getSchRes.getBody().entries).toHaveLength(2);
       expect(getSchRes.getBody().entries[0].title).toBe('Distributed Systems (CS401)');
 
-      // 5. Accurate DELETE status codes (200, 404, 410) for users and share links
+      // 5. Accurate DELETE status codes (403, 404, 200, 410) for users and share links
       const { req: delMissingUserReq, res: delMissingUserRes } = createMockReqRes({
         method: 'DELETE',
-        url: '/api/users/does_not_exist'
+        url: '/api/users/does_not_exist',
+        headers: francisHeaders
       });
       await handleRequest(delMissingUserReq, delMissingUserRes);
-      expect(delMissingUserRes.getStatus()).toBe(404);
+      expect(delMissingUserRes.getStatus()).toBe(403);
 
       const { req: delMissingLinkReq, res: delMissingLinkRes } = createMockReqRes({
         method: 'DELETE',
-        url: '/api/share-links/missingtoken0000'
+        url: '/api/share-links/missingtoken0000',
+        headers: francisHeaders
       });
       await handleRequest(delMissingLinkReq, delMissingLinkRes);
       expect(delMissingLinkRes.getStatus()).toBe(404);
@@ -1708,14 +1782,17 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       const { req: mkLinkReq, res: mkLinkRes } = createMockReqRes({
         method: 'POST',
         url: '/api/share-links',
+        headers: francisHeaders,
         body: { ownerId: 'francis', audience: 'free_busy', expiryDays: 7 }
       });
       await handleRequest(mkLinkReq, mkLinkRes);
+      expect(mkLinkRes.getStatus()).toBe(201);
       const tok = mkLinkRes.getBody().token;
 
       const { req: rev1Req, res: rev1Res } = createMockReqRes({
         method: 'DELETE',
-        url: `/api/share-links/${tok}`
+        url: `/api/share-links/${tok}`,
+        headers: francisHeaders
       });
       await handleRequest(rev1Req, rev1Res);
       expect(rev1Res.getStatus()).toBe(200);
@@ -1723,7 +1800,8 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       // Re-revoking an already revoked link returns 410
       const { req: rev2Req, res: rev2Res } = createMockReqRes({
         method: 'DELETE',
-        url: `/api/share-links/${tok}`
+        url: `/api/share-links/${tok}`,
+        headers: francisHeaders
       });
       await handleRequest(rev2Req, rev2Res);
       expect(rev2Res.getStatus()).toBe(410);
@@ -1745,7 +1823,12 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       const syncCalls = [];
 
       globalThis.fetch = async (url, init) => {
-        syncCalls.push({ url, method: init?.method, body: init?.body ? JSON.parse(init.body) : null });
+        syncCalls.push({
+          url,
+          method: init?.method,
+          headers: init?.headers || {},
+          body: init?.body ? JSON.parse(init.body) : null
+        });
         return { ok: true, status: 200, json: async () => ({ ok: true }) };
       };
 
@@ -1845,6 +1928,293 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         });
         expect(offlineAdd.ok).toBe(true);
         expect(repo.getState().user.entries).toHaveLength(2);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    });
+
+    it('Security Hardening — Vercel 60s timeout, salted scrypt + legacy SHA-256 upgrade, 401/403/200/201 Bearer ownership, and client apiToken wiring', async () => {
+      // 1. vercel.json configures 60s maxDuration for api/[...route].js
+      const vercelConfig = JSON.parse(
+        fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8')
+      );
+      expect(vercelConfig.functions?.['api/[...route].js']?.maxDuration).toBe(60);
+
+      // 2. Salted scrypt password hashing & legacy SHA-256 upgrade on login
+      const h1 = hashPassword('MySecurePass123!');
+      const h2 = hashPassword('MySecurePass123!');
+      expect(h1).toMatch(/^scrypt\$[a-f0-9]{32}\$[a-f0-9]{128}$/);
+      expect(h2).toMatch(/^scrypt\$[a-f0-9]{32}\$[a-f0-9]{128}$/);
+      expect(h1).not.toBe(h2); // Unique random salt every call
+      expect(verifyPassword('MySecurePass123!', h1)).toEqual({ valid: true, needsUpgrade: false });
+      expect(verifyPassword('WrongPass123!', h1)).toEqual({ valid: false, needsUpgrade: false });
+
+      resetDatabase();
+      const db = getDatabase();
+      expect(db.users.francis.passwordHash).toMatch(/^scrypt\$/);
+
+      // Simulate a legacy unsalted SHA-256 stored hash and verify transparent upgrade on login
+      const legacySha = hashLegacySha256('password123');
+      expect(legacySha).toMatch(/^[a-f0-9]{64}$/);
+      expect(verifyPassword('password123', legacySha)).toEqual({ valid: true, needsUpgrade: true });
+      db.users.francis.passwordHash = legacySha;
+
+      const francisToken = await loginForToken('francis', 'password123');
+      expect(db.users.francis.passwordHash).toMatch(/^scrypt\$[a-f0-9]{32}\$[a-f0-9]{128}$/);
+      expect(db.users.francis.passwordHash).not.toBe(legacySha);
+      expect(db.sessions[francisToken]?.userId).toBe('francis');
+
+      // Re-login against upgraded scrypt hash still succeeds; wrong password fails with 401
+      const francisToken2 = await loginForToken('francis', 'password123');
+      expect(francisToken2).not.toBe(francisToken);
+      const { req: badPassReq, res: badPassRes } = createMockReqRes({
+        method: 'POST',
+        url: '/api/auth/login',
+        body: { username: 'francis', password: 'nottherightpassword' }
+      });
+      await handleApiRequest(badPassReq, badPassRes);
+      expect(badPassRes.getStatus()).toBe(401);
+
+      // 3. Enforce 401 (missing/invalid Bearer) and 403 (cross-user ownership) across all 4 mutating routes
+      const gianToken = await loginForToken('gian', 'password123');
+      const francisAuth = { Authorization: `Bearer ${francisToken}` };
+      const gianAuth = { Authorization: `Bearer ${gianToken}` };
+      const invalidAuth = { Authorization: 'Bearer invalid_nonexistent_token_0000' };
+
+      // 3a. PUT /api/schedules/:userId
+      const sampleEntries = [
+        { id: 'sec-1', title: 'Security Engineering (CS450)', day: 1, days: [1], start: 600, end: 690 }
+      ];
+      for (const hdrs of [{}, invalidAuth]) {
+        const { req, res } = createMockReqRes({
+          method: 'PUT',
+          url: '/api/schedules/francis',
+          headers: hdrs,
+          body: { entries: sampleEntries }
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(401);
+      }
+      {
+        const { req, res } = createMockReqRes({
+          method: 'PUT',
+          url: '/api/schedules/francis',
+          headers: gianAuth,
+          body: { entries: sampleEntries }
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(403);
+        expect(getDatabase().users.francis.entries).toHaveLength(17);
+      }
+      {
+        const { req, res } = createMockReqRes({
+          method: 'PUT',
+          url: '/api/schedules/francis',
+          headers: francisAuth,
+          body: { entries: sampleEntries }
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(200);
+        expect(getDatabase().users.francis.entries).toHaveLength(1);
+      }
+
+      // 3b. POST /api/share-links
+      for (const hdrs of [{}, invalidAuth]) {
+        const { req, res } = createMockReqRes({
+          method: 'POST',
+          url: '/api/share-links',
+          headers: hdrs,
+          body: { ownerId: 'francis', audience: 'free_busy', expiryDays: 7 }
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(401);
+      }
+      {
+        const { req, res } = createMockReqRes({
+          method: 'POST',
+          url: '/api/share-links',
+          headers: gianAuth,
+          body: { ownerId: 'francis', audience: 'free_busy', expiryDays: 7 }
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(403);
+      }
+      let francisShareToken = '';
+      {
+        const { req, res } = createMockReqRes({
+          method: 'POST',
+          url: '/api/share-links',
+          headers: francisAuth,
+          body: { ownerId: 'francis', audience: 'free_busy', expiryDays: 7 }
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(201);
+        francisShareToken = res.getBody().token;
+      }
+
+      // 3c. DELETE /api/share-links/:token
+      for (const hdrs of [{}, invalidAuth]) {
+        const { req, res } = createMockReqRes({
+          method: 'DELETE',
+          url: `/api/share-links/${francisShareToken}`,
+          headers: hdrs
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(401);
+      }
+      {
+        const { req, res } = createMockReqRes({
+          method: 'DELETE',
+          url: `/api/share-links/${francisShareToken}`,
+          headers: gianAuth
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(403);
+        expect(getDatabase().shareLinks[francisShareToken].revoked).toBe(false);
+      }
+      {
+        const { req, res } = createMockReqRes({
+          method: 'DELETE',
+          url: `/api/share-links/${francisShareToken}`,
+          headers: francisAuth
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(200);
+        expect(getDatabase().shareLinks[francisShareToken].revoked).toBe(true);
+      }
+
+      // 3d. DELETE /api/users/:userId
+      const { req: regTempReq, res: regTempRes } = createMockReqRes({
+        method: 'POST',
+        url: '/api/auth/register',
+        body: {
+          username: 'tempowner',
+          email: 'tempowner@cnu.edu.ph',
+          password: 'tempPassword99!',
+          firstName: 'Temp',
+          lastName: 'Owner'
+        }
+      });
+      await handleApiRequest(regTempReq, regTempRes);
+      expect(regTempRes.getStatus()).toBe(201);
+      const tempToken = regTempRes.getBody().token;
+      expect(getDatabase().sessions[tempToken]?.userId).toBe('tempowner');
+
+      for (const hdrs of [{}, invalidAuth]) {
+        const { req, res } = createMockReqRes({
+          method: 'DELETE',
+          url: '/api/users/tempowner',
+          headers: hdrs
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(401);
+      }
+      {
+        const { req, res } = createMockReqRes({
+          method: 'DELETE',
+          url: '/api/users/tempowner',
+          headers: gianAuth
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(403);
+        expect(getDatabase().users.tempowner).toBeDefined();
+      }
+      {
+        const { req, res } = createMockReqRes({
+          method: 'DELETE',
+          url: '/api/users/tempowner',
+          headers: { Authorization: `Bearer ${tempToken}` }
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(200);
+        expect(getDatabase().users.tempowner).toBeUndefined();
+        expect(getDatabase().sessions[tempToken]).toBeUndefined();
+      }
+      // Deleted user's session token is rejected with 401
+      {
+        const { req, res } = createMockReqRes({
+          method: 'PUT',
+          url: '/api/schedules/tempowner',
+          headers: { Authorization: `Bearer ${tempToken}` },
+          body: { entries: [] }
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(401);
+      }
+
+      // 4. Client store saves session.apiToken and sends Authorization: Bearer <token> on all 4 mutating routes
+      repo.resetToSeed();
+      const origFetch = globalThis.fetch;
+      const captured = [];
+
+      globalThis.fetch = async (url, init = {}) => {
+        captured.push({ url, method: init.method || 'GET', headers: init.headers || {} });
+        if (url === '/api/auth/register') {
+          return { ok: true, status: 201, json: async () => ({ ok: true, token: 'tok_register_111' }) };
+        }
+        if (url === '/api/auth/login') {
+          return { ok: true, status: 200, json: async () => ({ ok: true, token: 'tok_login_222' }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      };
+
+      const flushMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+      try {
+        const regStoreRes = repo.dispatch('AUTH_SUBMIT', {
+          mode: 'create',
+          firstName: 'Clara',
+          lastName: 'Lim',
+          username: 'claralim',
+          password: 'ClaraPassword123!'
+        });
+        expect(regStoreRes.ok).toBe(true);
+        await flushMicrotasks();
+        expect(repo.getState().session.apiToken).toBe('tok_register_111');
+
+        captured.length = 0;
+        const addRes = repo.addEntry({
+          title: 'Cryptography (CS460)',
+          days: [2],
+          start: 600,
+          end: 690
+        });
+        expect(addRes.ok).toBe(true);
+        const putCall = captured.find((c) => c.method === 'PUT' && c.url === '/api/schedules/claralim');
+        expect(putCall?.headers?.Authorization).toBe('Bearer tok_register_111');
+
+        captured.length = 0;
+        const mkShare = repo.dispatch('CREATE_SHARE_LINK', { audience: 'free_busy', expiryDays: 7 });
+        expect(mkShare.ok).toBe(true);
+        const postShareCall = captured.find((c) => c.method === 'POST' && c.url === '/api/share-links');
+        expect(postShareCall?.headers?.Authorization).toBe('Bearer tok_register_111');
+
+        captured.length = 0;
+        repo.dispatch('REVOKE_SHARE_LINK', { linkId: mkShare.link.token });
+        const delShareCall = captured.find(
+          (c) => c.method === 'DELETE' && c.url === `/api/share-links/${mkShare.link.token}`
+        );
+        expect(delShareCall?.headers?.Authorization).toBe('Bearer tok_register_111');
+
+        // Sign out clears apiToken; sign in populates login token
+        repo.dispatch('SIGN_OUT', {});
+        expect(repo.getState().session.apiToken).toBeNull();
+
+        const loginStoreRes = repo.dispatch('AUTH_SUBMIT', {
+          mode: 'signin',
+          username: 'claralim',
+          password: 'ClaraPassword123!'
+        });
+        expect(loginStoreRes.ok).toBe(true);
+        await flushMicrotasks();
+        expect(repo.getState().session.apiToken).toBe('tok_login_222');
+
+        // DELETE_ACCOUNT attaches Bearer token before clearing session
+        captured.length = 0;
+        repo.dispatch('DELETE_ACCOUNT', {});
+        const delUserCall = captured.find((c) => c.method === 'DELETE' && c.url === '/api/users/claralim');
+        expect(delUserCall?.headers?.Authorization).toBe('Bearer tok_login_222');
+        expect(repo.getState().session.apiToken).toBeNull();
       } finally {
         globalThis.fetch = origFetch;
       }

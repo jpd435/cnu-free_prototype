@@ -571,7 +571,8 @@ export function createSeedState() {
       loggedIn: true,
       userId: 'francis',
       onboarding: false,
-      signedOutNotice: false
+      signedOutNotice: false,
+      apiToken: null
     },
 
     user: {
@@ -747,6 +748,7 @@ export function migrateState(stored) {
   return {
     ...seed,
     ...stored,
+    session: { ...seed.session, ...(stored.session || {}) },
     user: mergedUser,
     ui: { ...seed.ui, ...(stored.ui || {}) },
     schemaVersion: SCHEMA_VERSION

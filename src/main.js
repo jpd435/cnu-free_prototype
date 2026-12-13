@@ -1483,7 +1483,8 @@ function bindAppEvents(phoneFrame) {
           const storeRes = repo.dispatch('GOOGLE_AUTH_SUCCESS', {
             user: data.user,
             entries: data.entries,
-            isNewUser: data.isNewUser
+            isNewUser: data.isNewUser,
+            token: data.token
           });
           if (!storeRes.ok) {
             repo.dispatch('SET_UI', {
