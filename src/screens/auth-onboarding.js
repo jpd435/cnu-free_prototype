@@ -6,14 +6,83 @@
 
 import { ICONS } from '../ui/icons.js';
 import { escapeHtml } from '../ui/avatar.js';
-import { WEEKDAY_SHORT, formatTime12 } from '../time.js';
+import {
+  WEEKDAY_SHORT,
+  DAY_WINDOW_START,
+  DAY_WINDOW_END,
+  now,
+  formatTime12,
+  getEntriesForDay,
+  computeFreeIntervals
+} from '../time.js';
 import { canSaveOcrDrafts, countFlaggedOcrDrafts } from '../ocr-mock.js';
+import { selectBestWindowForMostPeople } from '../store.js';
+
+function getCompactBlockLabel(entry) {
+  const raw = String(entry?.short || entry?.code || entry?.title || 'Class').trim();
+  const firstToken = raw.split(/\s+/)[0] || raw;
+  return firstToken.length > 7 ? firstToken.slice(0, 7) : firstToken;
+}
+
+function buildSuccessRibbonSegments(entries = [], currentNow = now()) {
+  const person = { entries };
+  let targetDay = currentNow.dayIndex;
+  let dayEntries = getEntriesForDay(person, targetDay);
+  if (dayEntries.length === 0) {
+    for (let d = 0; d < 7; d += 1) {
+      const candidate = getEntriesForDay(person, d);
+      if (candidate.length > 0) {
+        targetDay = d;
+        dayEntries = candidate;
+        break;
+      }
+    }
+  }
+
+  const totalSpan = DAY_WINDOW_END - DAY_WINDOW_START;
+  const freeIntervals = computeFreeIntervals(person, targetDay, DAY_WINDOW_START, DAY_WINDOW_END);
+  const segments = [];
+
+  for (const f of freeIntervals) {
+    const s = Math.max(DAY_WINDOW_START, f.start);
+    const e = Math.min(DAY_WINDOW_END, f.end);
+    if (e > s) {
+      segments.push({ type: 'free', start: s, end: e, label: 'Free' });
+    }
+  }
+
+  for (const entry of dayEntries) {
+    const s = Math.max(DAY_WINDOW_START, entry.start);
+    const e = Math.min(DAY_WINDOW_END, entry.end);
+    if (e > s) {
+      segments.push({
+        type: 'busy',
+        start: s,
+        end: e,
+        label: getCompactBlockLabel(entry)
+      });
+    }
+  }
+
+  segments.sort((a, b) => a.start - b.start);
+  if (segments.length === 0) {
+    return [{ type: 'free', widthPct: 100, label: 'Free' }];
+  }
+
+  return segments.map((seg) => ({
+    type: seg.type,
+    widthPct: Math.max(4, ((seg.end - seg.start) / totalSpan) * 100),
+    label: seg.label
+  }));
+}
 
 /**
  * Screen 26: Signed Out / Welcome (Section 6.1)
  */
 export function renderWelcomeScreen(state) {
   const showSignedOutNotice = state?.session?.signedOutNotice === true;
+  const googleLoading = Boolean(state?.ui?.googleAuthLoading);
+  const googleError = state?.ui?.googleAuthError || null;
   return `
     <div class="screen-scroll no-nav" data-screen-id="26">
       <div style="padding:20px 16px 10px; display:flex; flex-direction:column; gap:14px;">
@@ -57,6 +126,14 @@ export function renderWelcomeScreen(state) {
         </div>
 
         <div style="margin-top:8px; display:flex; flex-direction:column; gap:10px;">
+          <button
+            type="button"
+            class="btn-google"
+            data-action="google-sign-in"
+            ${googleLoading ? 'disabled' : ''}
+          >${ICONS.google}<span>${googleLoading ? 'Connecting to Google…' : 'Continue with Google'}</span></button>
+          ${googleError ? `<div class="auth-inline-error" role="alert">${escapeHtml(googleError)}</div>` : ''}
+          <div class="auth-divider" aria-hidden="true"><span>or</span></div>
           <button type="button" class="btn-primary" data-action="open-auth-create">Create account</button>
           <button
             type="button"
@@ -87,6 +164,8 @@ export function renderAuthScreen(state) {
   };
   const errors = state.ui.authErrors || {};
   const forgotExpanded = Boolean(state.ui.forgotPasswordExpanded);
+  const googleLoading = Boolean(state?.ui?.googleAuthLoading);
+  const googleError = state?.ui?.googleAuthError || null;
 
   return `
     <div class="screen-scroll no-nav" data-screen-id="27">
@@ -107,6 +186,17 @@ export function renderAuthScreen(state) {
       </div>
 
       <div class="stack-gap">
+        <div style="padding:0 16px; display:flex; flex-direction:column; gap:10px;">
+          <button
+            type="button"
+            class="btn-google"
+            data-action="google-sign-in"
+            ${googleLoading ? 'disabled' : ''}
+          >${ICONS.google}<span>${googleLoading ? 'Connecting to Google…' : 'Continue with Google'}</span></button>
+          ${googleError ? `<div class="auth-inline-error" role="alert">${escapeHtml(googleError)}</div>` : ''}
+          <div class="auth-divider" aria-hidden="true"><span>or</span></div>
+        </div>
+
         <div class="card card-pad">
           ${
             mode === 'create'
@@ -296,23 +386,23 @@ export function renderOcrLoadingScreen(state) {
 
       <div style="padding:4px 16px 12px;">
         <h1 class="display-xl">Reading your timetable</h1>
-        <p class="body-copy">Analyzing ${targetDesc} with the demo schedule parser…</p>
+        <p class="body-copy">Scanning ${targetDesc} for classes and free blocks…</p>
       </div>
 
       <div class="stack-gap">
         <div class="scan-card">
           <div class="scan-line"></div>
-          <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; opacity:0.65;">
-            <div style="height:44px; background:rgba(108,242,162,0.22); border:1px solid #6CF2A2; border-radius:10px; padding:6px; font-size:10px; color:#6CF2A2;">ITMC321</div>
+          <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; opacity:0.65;" aria-hidden="true">
+            <div style="height:44px; background:rgba(108,242,162,0.22); border:1px solid #6CF2A2; border-radius:10px; padding:6px; font-size:10px; color:#6CF2A2; font-weight:700;">MON</div>
             <div style="height:44px; background:rgba(255,255,255,0.08); border-radius:10px;"></div>
-            <div style="height:44px; background:rgba(108,242,162,0.22); border:1px solid #6CF2A2; border-radius:10px; padding:6px; font-size:10px; color:#6CF2A2;">ITMC311</div>
+            <div style="height:44px; background:rgba(108,242,162,0.22); border:1px solid #6CF2A2; border-radius:10px; padding:6px; font-size:10px; color:#6CF2A2; font-weight:700;">WED</div>
             <div style="height:44px; background:rgba(255,255,255,0.08); border-radius:10px;"></div>
-            <div style="height:44px; background:rgba(108,242,162,0.22); border:1px solid #6CF2A2; border-radius:10px; padding:6px; font-size:10px; color:#6CF2A2;">ITMC323</div>
+            <div style="height:44px; background:rgba(108,242,162,0.22); border:1px solid #6CF2A2; border-radius:10px; padding:6px; font-size:10px; color:#6CF2A2; font-weight:700;">FRI</div>
             <div style="height:44px; background:rgba(255,255,255,0.08); border-radius:10px;"></div>
           </div>
           <div style="margin-top:16px; display:flex; justify-content:space-between; align-items:center; font-size:12px;">
             <span style="color:#6CF2A2; font-weight:800;">● Detecting time blocks…</span>
-            <span style="color:#B7C6BF;">9 found so far</span>
+            <span style="color:#B7C6BF;">Extracting classes…</span>
           </div>
         </div>
 
@@ -329,7 +419,11 @@ export function renderOcrLoadingScreen(state) {
 /**
  * Screen 25: Import — Couldn't Read That Photo (OCR Error) (Section 6.2)
  */
-export function renderOcrErrorScreen() {
+export function renderOcrErrorScreen(state) {
+  const errorCopy =
+    state?.ui?.ocrError ||
+    'The image was too blurry or cropped to find time blocks. Try a clearer screenshot of your full week.';
+
   return `
     <div class="screen-scroll no-nav" data-screen-id="25">
       <div class="top-bar">
@@ -340,7 +434,7 @@ export function renderOcrErrorScreen() {
         <div class="card card-pad" style="text-align:center;">
           <div class="dialog-icon-circle" style="background:#FFF1D6; color:#5C3A00;">${ICONS.alert}</div>
           <h1 class="dialog-title">Couldn't read that photo</h1>
-          <p class="dialog-copy">The image was too blurry or cropped to find time blocks. Try a clearer screenshot of your full week.</p>
+          <p class="dialog-copy">${escapeHtml(errorCopy)}</p>
 
           <div style="text-align:left; background:#F5F7F6; border-radius:14px; padding:12px 14px; margin-bottom:16px; font-size:12px; color:#3E4B45;">
             <div style="margin-bottom:4px;">• Include day headers (Mon–Sat) and time column</div>
@@ -364,6 +458,9 @@ export function renderOcrReviewScreen(state) {
   const drafts = state.ocrDrafts || [];
   const flaggedCount = countFlaggedOcrDrafts(drafts);
   const canSave = canSaveOcrDrafts(drafts);
+  const hasSunday = drafts.some((d) => Array.isArray(d.days) && d.days.includes(6));
+  const previewDays = hasSunday ? [0, 1, 2, 3, 4, 5, 6] : [0, 1, 2, 3, 4, 5];
+  const totalSpan = DAY_WINDOW_END - DAY_WINDOW_START;
 
   return `
     <div class="screen-scroll no-nav" data-screen-id="4">
@@ -374,22 +471,37 @@ export function renderOcrReviewScreen(state) {
 
       <div style="padding:0 16px 8px;">
         <h1 class="display-xl">Review your timetable</h1>
-        <p class="body-copy">Demo mode: sample classes generated for preview until real OCR is connected. Tap any class to fix times or rooms before saving.</p>
+        <p class="body-copy">${
+          drafts.length > 0
+            ? `Review the ${drafts.length} ${drafts.length === 1 ? 'class' : 'classes'} detected from your timetable. Tap any row to fix times or rooms before saving.`
+            : 'No classes detected yet. Retake your photo or add classes manually.'
+        }</p>
       </div>
 
       <div class="stack-gap">
         <div class="card card-pad" style="padding:12px;">
-          <div class="eyebrow" style="margin-bottom:8px;">DETECTED WEEK · MON – SAT</div>
-          <div style="display:grid; grid-template-columns:repeat(6, 1fr); gap:6px; height:96px; background:#F5F7F6; padding:8px; border-radius:14px; position:relative;">
-            <div style="position:relative;"><div class="wk-block busy" style="top:15%; height:26%; font-size:9px;">321</div></div>
-            <div style="position:relative;">
-              <div class="wk-block busy" style="top:15%; height:26%; font-size:9px;">311</div>
-              <div class="wk-block busy" style="top:65%; height:22%; font-size:9px;">323</div>
-            </div>
-            <div style="position:relative;"><div class="wk-block busy" style="top:15%; height:26%; font-size:9px;">321</div></div>
-            <div style="position:relative;"><div class="wk-block busy" style="top:15%; height:26%; font-size:9px;">311</div></div>
-            <div style="position:relative;"><div class="wk-block amber" style="top:10%; height:35%; font-size:9px;">314?</div></div>
-            <div style="position:relative;"><div class="wk-block busy" style="top:18%; height:55%; font-size:9px;">CWTS</div></div>
+          <div class="eyebrow" style="margin-bottom:8px;">DETECTED WEEK · ${hasSunday ? 'MON – SUN' : 'MON – SAT'}</div>
+          <div style="display:grid; grid-template-columns:repeat(${previewDays.length}, 1fr); gap:6px; height:96px; background:#F5F7F6; padding:8px; border-radius:14px; position:relative;">
+            ${previewDays
+              .map((dayIdx) => {
+                const dayDrafts = drafts.filter((d) => Array.isArray(d.days) && d.days.includes(dayIdx));
+                return `
+                  <div style="position:relative;">
+                    ${dayDrafts
+                      .map((d) => {
+                        const s = Math.max(DAY_WINDOW_START, Math.min(DAY_WINDOW_END - 15, Number(d.start) || DAY_WINDOW_START));
+                        const e = Math.max(s + 15, Math.min(DAY_WINDOW_END, Number(d.end) || s + 60));
+                        const top = Math.max(0, Math.min(86, ((s - DAY_WINDOW_START) / totalSpan) * 100));
+                        const height = Math.max(14, Math.min(100 - top, ((e - s) / totalSpan) * 100));
+                        const isFlagged = d.flag === 'check_time';
+                        const shortLabel = `${getCompactBlockLabel(d)}${isFlagged ? '?' : ''}`;
+                        return `<div class="wk-block ${isFlagged ? 'amber' : 'busy'}" style="top:${top.toFixed(1)}%; height:${height.toFixed(1)}%; font-size:9px;">${escapeHtml(shortLabel)}</div>`;
+                      })
+                      .join('')}
+                  </div>
+                `;
+              })
+              .join('')}
           </div>
         </div>
 
@@ -451,7 +563,7 @@ export function renderOcrReviewScreen(state) {
             class="btn-primary"
             data-action="save-ocr-timetable"
             ${!canSave ? 'disabled' : ''}
-          >Save ${drafts.length} classes</button>
+          >Save ${drafts.length} ${drafts.length === 1 ? 'class' : 'classes'}</button>
         </div>
       </div>
     </div>
@@ -462,7 +574,17 @@ export function renderOcrReviewScreen(state) {
  * Screen 29: Timetable Saved Success (Section 6.2)
  */
 export function renderOcrSuccessScreen(state) {
-  const count = (state.user.entries || []).length || 17;
+  const currentNow = now();
+  const entries = state.user?.entries || [];
+  const count = entries.length;
+  const hasSunday = entries.some((e) => e.day === 6 || (Array.isArray(e.days) && e.days.includes(6)));
+  const dayRangeText = hasSunday ? 'Monday through Sunday' : 'Monday through Saturday';
+  const aud = state.user?.privacyConfig?.globalAudience || 'friends';
+  const privacyPill =
+    aud === 'only_me' ? 'Only you' : aud === 'selected' ? 'Selected friends' : 'Shared with Friends';
+  const ribbonSegments = buildSuccessRibbonSegments(entries, currentNow);
+  const bestOverlap = selectBestWindowForMostPeople(state, currentNow);
+
   return `
     <div class="screen-scroll no-nav" data-screen-id="29">
       <div style="padding:36px 16px 20px; display:flex; flex-direction:column; align-items:center; text-align:center;">
@@ -470,26 +592,33 @@ export function renderOcrSuccessScreen(state) {
         <div class="eyebrow" style="color:#0B5A33;">TIMETABLE SAVED</div>
         <h1 class="display-xl" style="margin:6px 0 8px;">Your week is ready</h1>
         <p class="body-copy" style="max-width:300px; margin-bottom:20px;">
-          We added ${count} classes and calculated your free windows for Monday through Saturday.
+          We saved ${count} ${count === 1 ? 'class' : 'classes'} and calculated your free windows for ${dayRangeText}.
         </p>
 
         <div class="card card-pad" style="width:100%; margin:0 0 20px; text-align:left;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
             <div>
               <div class="eyebrow">WEEKLY SUMMARY</div>
-              <div class="row-title" style="font-size:16px;">${count} classes · shared with Friends</div>
+              <div class="row-title" style="font-size:16px;">${count} ${count === 1 ? 'class' : 'classes'} · ${escapeHtml(privacyPill)}</div>
             </div>
-            <span class="pill-free-soft">Shared with Friends</span>
+            <span class="pill-free-soft">${escapeHtml(privacyPill)}</span>
           </div>
           <div class="day-ribbon" aria-hidden="true">
-            <div class="ribbon-seg free" style="width:20%;"><span>Free</span></div>
-            <div class="ribbon-seg busy" style="width:22%;"><span>ITMC</span></div>
-            <div class="ribbon-seg free" style="width:28%;"><span>Free</span></div>
-            <div class="ribbon-seg busy" style="width:18%;"><span>LAB</span></div>
-            <div class="ribbon-seg free" style="width:12%;"></div>
+            ${ribbonSegments
+              .map(
+                (seg) =>
+                  `<div class="ribbon-seg ${seg.type}" style="width:${seg.widthPct.toFixed(1)}%;">${
+                    seg.widthPct >= 12 ? `<span>${escapeHtml(seg.label)}</span>` : ''
+                  }</div>`
+              )
+              .join('')}
           </div>
           <div style="font-size:12px; color:#0B5A33; font-weight:700; margin-top:10px;">
-            Best overlap today: 1:00 – 4:00 PM with Gian &amp; Danica
+            ${
+              bestOverlap?.window?.formatted
+                ? `Best overlap today: ${escapeHtml(bestOverlap.window.formatted)} · ${escapeHtml(bestOverlap.copy)}`
+                : 'Ready to compare free windows with your friends'
+            }
           </div>
         </div>
 

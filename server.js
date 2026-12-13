@@ -13,7 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createSeedState } from './src/seed.js';
+import { createSeedState, avatarClassFromName } from './src/seed.js';
+import { parseScheduleTitle } from './src/time.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -147,25 +148,138 @@ function sendJson(res, statusCode, data) {
   return true;
 }
 
-function parseJsonBody(req) {
+const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024;
+const OCR_MAX_BODY_BYTES = 12 * 1024 * 1024;
+const OCR_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_OCR_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif'
+]);
+
+const GEMINI_OCR_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    classes: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          title: { type: 'STRING' },
+          detail: { type: 'STRING' },
+          days: {
+            type: 'ARRAY',
+            items: { type: 'INTEGER' }
+          },
+          start: { type: 'INTEGER' },
+          end: { type: 'INTEGER' },
+          needsReview: { type: 'BOOLEAN' }
+        },
+        required: ['title', 'detail', 'days', 'start', 'end', 'needsReview']
+      }
+    }
+  },
+  required: ['classes']
+};
+
+function parseJsonBody(req, maxBytes = DEFAULT_MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     let body = '';
+    let byteLen = 0;
+    let settled = false;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
     req.on('data', (chunk) => {
-      body += chunk;
-      if (body.length > 2 * 1024 * 1024) {
-        req.destroy();
-        reject(new Error('Payload too large'));
+      if (settled) return;
+      byteLen += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk), 'utf8');
+      if (byteLen > maxBytes) {
+        const err = new Error('Payload too large');
+        err.statusCode = 413;
+        if (typeof req.destroy === 'function') {
+          req.destroy();
+        }
+        fail(err);
+        return;
       }
+      body += chunk;
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       try {
         resolve(body ? JSON.parse(body) : {});
       } catch (err) {
+        err.statusCode = 400;
         reject(err);
       }
     });
-    req.on('error', reject);
+    req.on('error', fail);
   });
+}
+
+function normalizeGeminiOcrClasses(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const normalized = [];
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rawTitle = String(item.title || '').trim();
+    if (!rawTitle) continue;
+
+    const start = Math.round(Number(item.start));
+    const end = Math.round(Number(item.end));
+    if (!Number.isInteger(start) || !Number.isInteger(end)) continue;
+    if (start < 0 || end > 1440 || end <= start || end - start < 15) continue;
+
+    const rawDays = Array.isArray(item.days)
+      ? item.days
+      : typeof item.day === 'number'
+      ? [item.day]
+      : [];
+    const validDays = Array.from(
+      new Set(
+        rawDays
+          .map((d) => Number(d))
+          .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+      )
+    ).sort((a, b) => a - b);
+
+    if (validDays.length === 0) continue;
+
+    const parsed = parseScheduleTitle(rawTitle);
+    const rawDetail = String(item.detail ?? '').trim();
+    const resolvedDetail = rawDetail || parsed.detail || '';
+    const fullTitle =
+      resolvedDetail && !rawTitle.includes('(') ? `${rawTitle} (${resolvedDetail})` : rawTitle;
+    const needsReview = Boolean(item.needsReview);
+    const idx = normalized.length + 1;
+
+    normalized.push({
+      id: `ocr-${idx}`,
+      title: fullTitle,
+      short: parsed.short || rawTitle,
+      detail: resolvedDetail,
+      code: parsed.short || rawTitle,
+      room: resolvedDetail,
+      days: validDays,
+      start,
+      end,
+      repeat: 'weekly',
+      notes: '',
+      needsReview,
+      flag: needsReview ? 'check_time' : null,
+      flagReason: needsReview ? 'Confirm detected day, time, or class details' : null
+    });
+  }
+
+  return normalized;
 }
 
 export async function handleApiRequest(req, res) {
@@ -244,6 +358,138 @@ export async function handleApiRequest(req, res) {
     const token = crypto.randomBytes(24).toString('hex');
     const { passwordHash: _, ...safeUser } = user;
     return sendJson(res, 200, { ok: true, user: safeUser, entries: user.entries || [], token });
+  }
+
+  // 2b. POST /api/auth/google (Google Identity Services ID token verification & upsert)
+  if (method === 'POST' && pathname === '/api/auth/google') {
+    let body;
+    try {
+      body = await parseJsonBody(req);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, {
+        ok: false,
+        error: err.message || 'Invalid request body'
+      });
+    }
+
+    const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+    if (!idToken) {
+      return sendJson(res, 400, { ok: false, error: 'Google ID token is required' });
+    }
+
+    const expectedClientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+    if (!expectedClientId) {
+      return sendJson(res, 503, {
+        ok: false,
+        error: 'Google Sign-In is not configured on the server (missing GOOGLE_CLIENT_ID)'
+      });
+    }
+
+    let verifyRes;
+    try {
+      verifyRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+        { signal: AbortSignal.timeout(15000) }
+      );
+    } catch (err) {
+      const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      return sendJson(res, isTimeout ? 504 : 502, {
+        ok: false,
+        error: isTimeout
+          ? 'Google token verification timed out. Please try again.'
+          : 'Could not reach Google to verify sign-in.'
+      });
+    }
+
+    if (!verifyRes.ok) {
+      return sendJson(res, 401, { ok: false, error: 'Invalid or expired Google ID token' });
+    }
+
+    let tokenInfo;
+    try {
+      tokenInfo = await verifyRes.json();
+    } catch (_e) {
+      return sendJson(res, 502, { ok: false, error: 'Unreadable response from Google token verifier' });
+    }
+
+    if (String(tokenInfo?.aud || '').trim() !== expectedClientId) {
+      return sendJson(res, 401, { ok: false, error: 'Google token audience mismatch' });
+    }
+
+    if (String(tokenInfo?.email_verified) !== 'true') {
+      return sendJson(res, 401, { ok: false, error: 'Google account email is not verified' });
+    }
+
+    const googleSub = String(tokenInfo?.sub || '').trim();
+    const email = String(tokenInfo?.email || '').trim().toLowerCase();
+    if (!googleSub || !email) {
+      return sendJson(res, 401, { ok: false, error: 'Google token is missing required account claims' });
+    }
+
+    const rawName = String(tokenInfo?.name || '').trim();
+    const firstName = String(
+      tokenInfo?.given_name || rawName.split(/\s+/)[0] || email.split('@')[0] || 'Student'
+    ).trim();
+    const lastName = String(
+      tokenInfo?.family_name || (rawName ? rawName.split(/\s+/).slice(1).join(' ') : '') || ''
+    ).trim();
+    const fullName = lastName ? `${firstName} ${lastName}` : firstName;
+    const initials = ((firstName[0] || 'U') + (lastName[0] || firstName[1] || '')).toUpperCase();
+
+    let existingUser = Object.values(db.users).find(
+      (u) =>
+        (u.googleSub && u.googleSub === googleSub) ||
+        (u.email && u.email.toLowerCase() === email)
+    );
+
+    let isNewUser = false;
+    if (existingUser) {
+      existingUser.googleSub = googleSub;
+      existingUser.email = email;
+      if (!existingUser.firstName) existingUser.firstName = firstName;
+      if (existingUser.lastName === undefined) existingUser.lastName = lastName;
+      if (!existingUser.name) existingUser.name = fullName;
+      if (!existingUser.avatarClass) existingUser.avatarClass = avatarClassFromName(existingUser.firstName);
+      if (!Array.isArray(existingUser.entries)) existingUser.entries = [];
+    } else {
+      isNewUser = true;
+      const baseHandle = email
+        .split('@')[0]
+        .toLowerCase()
+        .replace(/[^a-z0-9._]/g, '')
+        .replace(/^[._]+|[._]+$/g, '');
+      let candidate = baseHandle.length >= 3 ? baseHandle.slice(0, 20) : `user${baseHandle || 'cnu'}`;
+      let suffix = 1;
+      while (db.users[candidate]) {
+        const tag = String(suffix++);
+        candidate = `${(baseHandle || 'user').slice(0, Math.max(3, 20 - tag.length))}${tag}`;
+      }
+
+      existingUser = {
+        id: candidate,
+        username: candidate,
+        email,
+        googleSub,
+        authProvider: 'google',
+        firstName,
+        lastName,
+        name: fullName,
+        initials,
+        shortInitial: firstName[0].toUpperCase(),
+        avatarClass: avatarClassFromName(firstName),
+        entries: []
+      };
+      db.users[candidate] = existingUser;
+    }
+
+    saveDatabase(db);
+    const { passwordHash: _ignored, ...safeUser } = existingUser;
+    return sendJson(res, 200, {
+      ok: true,
+      user: safeUser,
+      entries: existingUser.entries || [],
+      isNewUser
+    });
   }
 
   // 3. GET /api/users/:username
@@ -431,6 +677,161 @@ export async function handleApiRequest(req, res) {
     return sendJson(res, 200, { ok: true, revoked: true });
   }
 
+  // 9. POST /api/ocr/import (Server-Side Google Gemini Vision Timetable OCR)
+  if (method === 'POST' && pathname === '/api/ocr/import') {
+    let body;
+    try {
+      body = await parseJsonBody(req, OCR_MAX_BODY_BYTES);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, {
+        ok: false,
+        error: err.message || 'Invalid OCR request body'
+      });
+    }
+
+    const rawMime = String(body.mimeType || '').trim().toLowerCase();
+    if (!ALLOWED_OCR_MIME_TYPES.has(rawMime)) {
+      return sendJson(res, 400, {
+        ok: false,
+        error: 'Unsupported image format. Use JPEG, PNG, WebP, HEIC, or HEIF.'
+      });
+    }
+
+    const rawBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64 : '';
+    const cleanedBase64 = rawBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+    if (!cleanedBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleanedBase64)) {
+      return sendJson(res, 400, {
+        ok: false,
+        error: 'A valid base64-encoded timetable image is required.'
+      });
+    }
+
+    const decodedSize = Buffer.from(cleanedBase64, 'base64').length;
+    if (decodedSize === 0) {
+      return sendJson(res, 400, {
+        ok: false,
+        error: 'Image payload is empty.'
+      });
+    }
+    if (decodedSize > OCR_MAX_IMAGE_BYTES) {
+      return sendJson(res, 413, {
+        ok: false,
+        error: 'Image exceeds the 10 MB maximum size.'
+      });
+    }
+
+    const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return sendJson(res, 503, {
+        ok: false,
+        error: 'OCR service not configured (missing GEMINI_API_KEY)'
+      });
+    }
+
+    const model = String(process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash';
+    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+    let geminiRes;
+    try {
+      geminiRes = await fetch(geminiUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
+        signal: AbortSignal.timeout(45000),
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text:
+                    'Extract every class or scheduled activity block visible in this university timetable image. ' +
+                    'Return JSON with a "classes" array matching the schema. ' +
+                    'Use days as integers 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun. ' +
+                    'Use start and end as integer minutes since midnight (e.g. 540 for 9:00 AM, 630 for 10:30 AM, 810 for 1:30 PM). ' +
+                    'Put room, section, or instructor in detail (or "" if not visible). ' +
+                    'Set needsReview to true whenever any time, day, or text is blurry, cropped, or ambiguous.'
+                },
+                {
+                  inlineData: {
+                    mimeType: rawMime,
+                    data: cleanedBase64
+                  }
+                }
+              ]
+            }
+          ],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseSchema: GEMINI_OCR_RESPONSE_SCHEMA
+          }
+        })
+      });
+    } catch (err) {
+      const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      return sendJson(res, isTimeout ? 504 : 502, {
+        ok: false,
+        error: isTimeout
+          ? 'Timetable OCR timed out. Please try a smaller or clearer image.'
+          : 'Could not reach the OCR service. Please try again.'
+      });
+    }
+
+    if (!geminiRes.ok) {
+      let errDetail = '';
+      try {
+        const errJson = await geminiRes.json();
+        errDetail = errJson?.error?.message || '';
+      } catch (_e) {}
+      return sendJson(res, 502, {
+        ok: false,
+        error: errDetail ? `OCR service error: ${errDetail}` : `OCR service error (HTTP ${geminiRes.status})`
+      });
+    }
+
+    let geminiPayload;
+    try {
+      geminiPayload = await geminiRes.json();
+    } catch (_e) {
+      return sendJson(res, 502, {
+        ok: false,
+        error: 'OCR service returned an unreadable response.'
+      });
+    }
+
+    const parts = geminiPayload?.candidates?.[0]?.content?.parts || [];
+    const rawText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('').trim();
+    let parsedJson = null;
+    try {
+      parsedJson = rawText ? JSON.parse(rawText) : null;
+    } catch (_e) {
+      parsedJson = null;
+    }
+
+    const rawClasses = Array.isArray(parsedJson)
+      ? parsedJson
+      : Array.isArray(parsedJson?.classes)
+      ? parsedJson.classes
+      : [];
+    const drafts = normalizeGeminiOcrClasses(rawClasses);
+
+    if (drafts.length === 0) {
+      return sendJson(res, 422, {
+        ok: false,
+        error: 'No valid classes were detected in this timetable photo. Try a clearer screenshot.'
+      });
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      drafts,
+      classes: drafts,
+      model
+    });
+  }
+
   return false;
 }
 
@@ -442,7 +843,7 @@ export const server = http.createServer(async (req, res) => {
     const handled = await handleApiRequest(req, res);
     if (handled) return;
   } catch (err) {
-    return sendJson(res, 500, { ok: false, error: err.message || 'Server error' });
+    return sendJson(res, err.statusCode || 500, { ok: false, error: err.message || 'Server error' });
   }
 
   // Static files & SPA Routing

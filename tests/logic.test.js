@@ -22,6 +22,8 @@ import {
   getWeekRangeLabel
 } from '../src/time.js';
 import { copyToClipboard, shareInviteLink, isUserCancellation, pickTimetablePhoto } from '../src/native.js';
+import { scanTimetableImage } from '../src/ocr-mock.js';
+import { signInWithGoogle, isGoogleSignInConfigured } from '../src/auth-google.js';
 import { selectOverlapViewData } from '../src/store.js';
 import { renderBaseScreenContent } from '../src/screens/index.js';
 import { setClockPreset, setClockCustom } from '../src/clock.js';
@@ -1170,6 +1172,414 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       // Outdated schemaVersion still resets cleanly
       const outdated = migrateState({ ...snapshot, schemaVersion: 1 });
       expect(outdated.user.id).toBe('francis');
+    });
+
+    it('Part 1 (Gemini Vision OCR) — validates MIME/size/API key, normalizes classes, maps needsReview, and handles 422', async () => {
+      resetDatabase();
+      const sampleBase64 = Buffer.from('fake-png-bytes').toString('base64');
+      const prevKey = process.env.GEMINI_API_KEY;
+      const prevModel = process.env.GEMINI_MODEL;
+      const origFetch = globalThis.fetch;
+
+      try {
+        // 1. Rejects unsupported MIME type
+        const { req: badMimeReq, res: badMimeRes } = createMockReqRes({
+          method: 'POST',
+          url: '/api/ocr/import',
+          body: { imageBase64: sampleBase64, mimeType: 'image/gif' }
+        });
+        await handleApiRequest(badMimeReq, badMimeRes);
+        expect(badMimeRes.getStatus()).toBe(400);
+
+        // 2. Rejects > 10 MB decoded image (while allowing > 2 MB JSON payload up to 12 MB on /api/ocr/import)
+        const over10MbBase64 = 'A'.repeat(13981020); // ~10.48 MB decoded, ~13.98 MB JSON -> triggers 413
+        const { req: bigReq, res: bigRes } = createMockReqRes({
+          method: 'POST',
+          url: '/api/ocr/import',
+          body: { imageBase64: over10MbBase64, mimeType: 'image/png' }
+        });
+        await handleApiRequest(bigReq, bigRes);
+        expect(bigRes.getStatus()).toBe(413);
+
+        // 3. Returns 503 when GEMINI_API_KEY is missing
+        delete process.env.GEMINI_API_KEY;
+        const { req: noKeyReq, res: noKeyRes } = createMockReqRes({
+          method: 'POST',
+          url: '/api/ocr/import',
+          body: { imageBase64: sampleBase64, mimeType: 'image/png' }
+        });
+        await handleApiRequest(noKeyReq, noKeyRes);
+        expect(noKeyRes.getStatus()).toBe(503);
+        expect(noKeyRes.getBody().error).toBe('OCR service not configured (missing GEMINI_API_KEY)');
+
+        // 4. Calls Gemini generateContent, normalizes valid blocks, filters invalid blocks, maps needsReview -> flag
+        process.env.GEMINI_API_KEY = 'test-gemini-key';
+        process.env.GEMINI_MODEL = 'gemini-2.5-flash';
+        let capturedUrl = '';
+        let capturedInit = null;
+        globalThis.fetch = async (url, init) => {
+          capturedUrl = url;
+          capturedInit = init;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          classes: [
+                            {
+                              title: 'CS101 Intro to Computing',
+                              detail: 'Room B204',
+                              days: [0, 2],
+                              start: 540,
+                              end: 630,
+                              needsReview: false
+                            },
+                            {
+                              title: 'PHYS201 Mechanics',
+                              detail: 'Lab 3',
+                              days: [4],
+                              start: 840,
+                              end: 960,
+                              needsReview: true
+                            },
+                            {
+                              // Invalid (< 15 mins) — must be filtered out
+                              title: 'Too Short',
+                              detail: '',
+                              days: [1],
+                              start: 600,
+                              end: 605,
+                              needsReview: false
+                            },
+                            {
+                              // Invalid (bad days) — must be filtered out
+                              title: 'Bad Days',
+                              detail: '',
+                              days: [9],
+                              start: 600,
+                              end: 660,
+                              needsReview: false
+                            }
+                          ]
+                        })
+                      }
+                    ]
+                  }
+                }
+              ]
+            })
+          };
+        };
+
+        const { req: okReq, res: okRes } = createMockReqRes({
+          method: 'POST',
+          url: '/api/ocr/import',
+          body: { imageBase64: sampleBase64, mimeType: 'image/png' }
+        });
+        await handleApiRequest(okReq, okRes);
+        expect(okRes.getStatus()).toBe(200);
+        expect(capturedUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent');
+        const geminiPayload = JSON.parse(capturedInit.body);
+        expect(geminiPayload.generationConfig.responseMimeType).toBe('application/json');
+        expect(geminiPayload.generationConfig.responseSchema).toBeDefined();
+        expect(geminiPayload.contents[0].parts[1].inlineData).toEqual({
+          mimeType: 'image/png',
+          data: sampleBase64
+        });
+
+        const drafts = okRes.getBody().drafts;
+        expect(drafts).toHaveLength(2);
+        expect(drafts[0].short).toBe('CS101 Intro to Computing');
+        expect(drafts[0].detail).toBe('Room B204');
+        expect(drafts[0].flag).toBeNull();
+        expect(drafts[1].short).toBe('PHYS201 Mechanics');
+        expect(drafts[1].flag).toBe('check_time');
+
+        // 5. Returns 422 when 0 valid classes are detected
+        globalThis.fetch = async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ classes: [] }) }] } }]
+          })
+        });
+        const { req: emptyReq, res: emptyRes } = createMockReqRes({
+          method: 'POST',
+          url: '/api/ocr/import',
+          body: { imageBase64: sampleBase64, mimeType: 'image/jpeg' }
+        });
+        await handleApiRequest(emptyReq, emptyRes);
+        expect(emptyRes.getStatus()).toBe(422);
+      } finally {
+        globalThis.fetch = origFetch;
+        if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+        else process.env.GEMINI_API_KEY = prevKey;
+        if (prevModel === undefined) delete process.env.GEMINI_MODEL;
+        else process.env.GEMINI_MODEL = prevModel;
+      }
+    });
+
+    it('Part 1 (Client OCR & Dynamic Copy) — returns base64 photo, forwards AbortSignal, preserves forceFailure, and removes hardcoded ITMC321/311/323 copy', async () => {
+      repo.resetToSeed();
+      const origFetch = globalThis.fetch;
+
+      try {
+        // 1. pickTimetablePhoto includes base64, mimeType, previewUrl
+        const blob = new Blob(['timetable-image-bytes'], { type: 'image/png' });
+        blob.name = 'fall_schedule.png';
+        const picked = await pickTimetablePhoto('PROMPT', { testFile: blob });
+        expect(picked.ok).toBe(true);
+        expect(picked.base64).toBe(Buffer.from('timetable-image-bytes').toString('base64'));
+        expect(picked.mimeType).toBe('image/png');
+        expect(typeof picked.previewUrl).toBe('string');
+        expect(picked.previewUrl.length).toBeGreaterThan(0);
+
+        // 2. forceFailure short-circuits cleanly without hitting network
+        let fetchCalled = false;
+        globalThis.fetch = async () => {
+          fetchCalled = true;
+          return { ok: true, json: async () => ({ ok: true, drafts: [] }) };
+        };
+        const forcedFail = await scanTimetableImage({ forceFailure: true, image: picked });
+        expect(forcedFail.ok).toBe(false);
+        expect(forcedFail.cancelled).toBe(false);
+        expect(fetchCalled).toBe(false);
+
+        // 3. AbortSignal cancels in-flight request cleanly
+        const ac = new AbortController();
+        globalThis.fetch = (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => {
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          });
+        const pendingScan = scanTimetableImage({ image: picked, signal: ac.signal });
+        ac.abort();
+        const abortedRes = await pendingScan;
+        expect(abortedRes.cancelled).toBe(true);
+
+        // 4. Successful POST /api/ocr/import populates dynamic Screens 24, 4, 25, and 29 without hardcoded ITMC321/311/323
+        globalThis.fetch = async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            drafts: [
+              {
+                id: 'ocr-1',
+                title: 'CHEM101 General Chemistry (Sci 105)',
+                short: 'CHEM101 General Chemistry',
+                detail: 'Sci 105',
+                days: [0, 2],
+                start: 600,
+                end: 690,
+                flag: null
+              },
+              {
+                id: 'ocr-2',
+                title: 'HIST102 World History (Arts 201)',
+                short: 'HIST102 World History',
+                detail: 'Arts 201',
+                days: [4],
+                start: 810,
+                end: 900,
+                flag: 'check_time'
+              }
+            ]
+          })
+        });
+
+        const okScan = await scanTimetableImage({ image: picked });
+        expect(okScan.ok).toBe(true);
+        expect(okScan.drafts).toHaveLength(2);
+
+        repo.dispatch('SET_OCR_DRAFTS', { drafts: okScan.drafts });
+        repo.dispatch('SET_UI', { ocrError: 'Custom OCR server error message' });
+        const st = repo.getState();
+
+        const html24 = renderBaseScreenContent('24', st);
+        const html25 = renderBaseScreenContent('25', st);
+        const html4 = renderBaseScreenContent('4', st);
+        const html29 = renderBaseScreenContent('29', st);
+
+        for (const html of [html24, html25, html4, html29]) {
+          expect(html).not.toContain('ITMC321');
+          expect(html).not.toContain('ITMC323');
+          expect(html).not.toContain('<img');
+        }
+        expect(html24).not.toContain('ITMC311');
+        expect(html24).not.toContain('9 found so far');
+        expect(html25).toContain('Custom OCR server error message');
+        expect(html4).toContain('2 FOUND · 1 TO CHECK');
+        expect(html4).toContain('CHEM101');
+        expect(html4).toContain('HIST102');
+        expect(html4).not.toContain('CWTS');
+        expect(html29).not.toContain('<span>ITMC</span>');
+        expect(html29).not.toContain('<span>LAB</span>');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    });
+
+    it('Part 2 (Sign in with Google) — handles unconfigured helper, verifies tokeninfo on backend, hydrates GOOGLE_AUTH_SUCCESS, and renders buttons on Screens 26 & 27', async () => {
+      repo.resetToSeed();
+      resetDatabase();
+      const prevGoogleClientId = process.env.GOOGLE_CLIENT_ID;
+      const origFetch = globalThis.fetch;
+
+      try {
+        // 1. Client helper cleanly reports unavailable when unconfigured
+        expect(isGoogleSignInConfigured('')).toBe(false);
+        const uncfgRes = await signInWithGoogle({ clientId: '' });
+        expect(uncfgRes.ok).toBe(false);
+        expect(uncfgRes.available).toBe(false);
+        expect(uncfgRes.reason).toContain('VITE_GOOGLE_CLIENT_ID');
+
+        // 2. Backend returns 503 when GOOGLE_CLIENT_ID is missing
+        delete process.env.GOOGLE_CLIENT_ID;
+        const { req: noCidReq, res: noCidRes } = createMockReqRes({
+          method: 'POST',
+          url: '/api/auth/google',
+          body: { idToken: 'fake-id-token' }
+        });
+        await handleApiRequest(noCidReq, noCidRes);
+        expect(noCidRes.getStatus()).toBe(503);
+
+        // 3. Backend rejects audience mismatch and unverified email
+        process.env.GOOGLE_CLIENT_ID = 'expected-google-client-id.apps.googleusercontent.com';
+        globalThis.fetch = async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            aud: 'wrong-client-id',
+            sub: 'google-sub-001',
+            email: 'elena.reyes@cnu.edu.ph',
+            email_verified: 'true',
+            given_name: 'Elena',
+            family_name: 'Reyes'
+          })
+        });
+        const { req: badAudReq, res: badAudRes } = createMockReqRes({
+          method: 'POST',
+          url: '/api/auth/google',
+          body: { idToken: 'token-bad-aud' }
+        });
+        await handleApiRequest(badAudReq, badAudRes);
+        expect(badAudRes.getStatus()).toBe(401);
+
+        globalThis.fetch = async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            aud: 'expected-google-client-id.apps.googleusercontent.com',
+            sub: 'google-sub-001',
+            email: 'elena.reyes@cnu.edu.ph',
+            email_verified: 'false',
+            given_name: 'Elena',
+            family_name: 'Reyes'
+          })
+        });
+        const { req: unvReq, res: unvRes } = createMockReqRes({
+          method: 'POST',
+          url: '/api/auth/google',
+          body: { idToken: 'token-unverified' }
+        });
+        await handleApiRequest(unvReq, unvRes);
+        expect(unvRes.getStatus()).toBe(401);
+
+        // 4. Valid Google token upserts new user (isNewUser: true) and reuses existing user on second sign-in (isNewUser: false)
+        globalThis.fetch = async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            aud: 'expected-google-client-id.apps.googleusercontent.com',
+            sub: 'google-sub-001',
+            email: 'elena.reyes@cnu.edu.ph',
+            email_verified: 'true',
+            given_name: 'Elena',
+            family_name: 'Reyes',
+            name: 'Elena Reyes'
+          })
+        });
+
+        const { req: firstReq, res: firstRes } = createMockReqRes({
+          method: 'POST',
+          url: '/api/auth/google',
+          body: { idToken: 'valid-google-token' }
+        });
+        await handleApiRequest(firstReq, firstRes);
+        expect(firstRes.getStatus()).toBe(200);
+        const firstBody = firstRes.getBody();
+        expect(firstBody.ok).toBe(true);
+        expect(firstBody.isNewUser).toBe(true);
+        expect(firstBody.user.email).toBe('elena.reyes@cnu.edu.ph');
+        expect(firstBody.user.googleSub).toBe('google-sub-001');
+        expect(firstBody.user.passwordHash).toBeUndefined();
+        expect(firstBody.entries).toEqual([]);
+
+        // Second login for same user returns isNewUser: false and preserves saved entries
+        getDatabase().users[firstBody.user.id].entries = [
+          { id: 'elena-1', title: 'Calculus I', day: 0, start: 540, end: 630 }
+        ];
+        const { req: secondReq, res: secondRes } = createMockReqRes({
+          method: 'POST',
+          url: '/api/auth/google',
+          body: { idToken: 'valid-google-token' }
+        });
+        await handleApiRequest(secondReq, secondRes);
+        expect(secondRes.getStatus()).toBe(200);
+        expect(secondRes.getBody().isNewUser).toBe(false);
+        expect(secondRes.getBody().entries).toHaveLength(1);
+
+        // 5. Store GOOGLE_AUTH_SUCCESS isolates account without password and routes 0 entries -> 28, >0 entries -> 1
+        const storeNewRes = repo.dispatch('GOOGLE_AUTH_SUCCESS', {
+          user: firstBody.user,
+          entries: [],
+          isNewUser: true
+        });
+        expect(storeNewRes.ok).toBe(true);
+        expect(storeNewRes.nextScreen).toBe('28');
+        const stAfterNew = repo.getState();
+        expect(stAfterNew.session.loggedIn).toBe(true);
+        expect(stAfterNew.session.onboarding).toBe(true);
+        expect(stAfterNew.session.signedOutNotice).toBe(false);
+        expect(stAfterNew.user.email).toBe('elena.reyes@cnu.edu.ph');
+        expect('password' in stAfterNew.accounts[stAfterNew.user.id]).toBe(false);
+        expect(stAfterNew.accounts.francis.entries).toHaveLength(17);
+
+        const storeReturningRes = repo.dispatch('GOOGLE_AUTH_SUCCESS', {
+          user: secondRes.getBody().user,
+          entries: secondRes.getBody().entries,
+          isNewUser: false
+        });
+        expect(storeReturningRes.ok).toBe(true);
+        expect(storeReturningRes.nextScreen).toBe('1');
+        expect(repo.getState().session.onboarding).toBe(false);
+        expect(repo.getState().user.entries).toHaveLength(1);
+
+        // 6. Screens 26 & 27 render Continue with Google button, divider, and inline error without <img>
+        repo.dispatch('SET_UI', { googleAuthError: 'Google Sign-In is not configured.' });
+        const html26 = renderBaseScreenContent('26', repo.getState());
+        const html27 = renderBaseScreenContent('27', repo.getState());
+        for (const html of [html26, html27]) {
+          expect(html).toContain('data-action="google-sign-in"');
+          expect(html).toContain('Continue with Google');
+          expect(html).toContain('auth-divider');
+          expect(html).toContain('Google Sign-In is not configured.');
+          expect(html).not.toContain('<img');
+        }
+      } finally {
+        globalThis.fetch = origFetch;
+        if (prevGoogleClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+        else process.env.GOOGLE_CLIENT_ID = prevGoogleClientId;
+      }
     });
   });
 });

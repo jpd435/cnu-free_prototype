@@ -302,6 +302,60 @@ export async function shareInviteLink({
 /* --------------------------------------------------------------------------
    Camera / Photo Library (Section 5: Camera plugin with file input fallback)
    -------------------------------------------------------------------------- */
+function normalizeImageMimeType(rawType, filename = '') {
+  const lower = String(rawType || '').trim().toLowerCase();
+  if (lower === 'image/jpg') return 'image/jpeg';
+  if (['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'].includes(lower)) {
+    return lower;
+  }
+  const ext = String(filename || '').split('.').pop()?.toLowerCase() || '';
+  if (ext === 'png') return 'image/png';
+  if (ext === 'webp') return 'image/webp';
+  if (ext === 'heic') return 'image/heic';
+  if (ext === 'heif') return 'image/heif';
+  return 'image/jpeg';
+}
+
+async function readBlobAsBase64(file) {
+  if (!file) {
+    return { base64: '', mimeType: 'image/jpeg', dataUrl: '' };
+  }
+
+  if (typeof FileReader !== 'undefined') {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+        const headerMime = dataUrl.match(/^data:([^;]+);base64,/i)?.[1] || '';
+        const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+        const mimeType = normalizeImageMimeType(file.type || headerMime, file.name);
+        resolve({ base64, mimeType, dataUrl });
+      };
+      reader.onerror = () => reject(new Error('Could not read selected image file'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // Fallback for Node/Vitest environments where FileReader is unavailable
+  const mimeType = normalizeImageMimeType(file.type, file.name);
+  let base64 = '';
+  if (typeof file.arrayBuffer === 'function') {
+    const ab = await file.arrayBuffer();
+    if (typeof Buffer !== 'undefined') {
+      base64 = Buffer.from(ab).toString('base64');
+    } else if (typeof btoa === 'function') {
+      let binary = '';
+      const bytes = new Uint8Array(ab);
+      for (let i = 0; i < bytes.length; i += 1) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      base64 = btoa(binary);
+    }
+  }
+  const dataUrl = base64 ? `data:${mimeType};base64,${base64}` : '';
+  return { base64, mimeType, dataUrl };
+}
+
 export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
   // Support explicit test options or simulated file
   if (options?.testFile) {
@@ -314,12 +368,17 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
     } catch (_e) {
       objectUrl = `blob://mock-${file.name || 'timetable.png'}`;
     }
+    const { base64, mimeType, dataUrl } = await readBlobAsBase64(file);
+    const previewUrl = objectUrl || dataUrl || `file://${file.name || 'timetable.png'}`;
     return {
       ok: true,
       cancelled: false,
       file,
       filename: file.name || 'timetable.png',
-      uri: objectUrl || `file://${file.name || 'timetable.png'}`,
+      base64,
+      mimeType,
+      previewUrl,
+      uri: previewUrl,
       objectUrl
     };
   }
@@ -330,14 +389,21 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
       const photo = await camera.getPhoto({
         quality: 85,
         allowEditing: false,
-        resultType: 'uri',
+        resultType: 'base64',
         source: source === 'CAMERA' ? 'CAMERA' : source === 'PHOTOS' ? 'PHOTOS' : 'PROMPT'
       });
+      const format = String(photo?.format || 'jpeg').toLowerCase();
+      const mimeType = normalizeImageMimeType(`image/${format}`, `timetable.${format}`);
+      const base64 = String(photo?.base64String || '').replace(/^data:[^;]+;base64,/i, '');
+      const previewUrl = base64 ? `data:${mimeType};base64,${base64}` : (photo?.webPath || '');
       return {
         ok: true,
         cancelled: false,
-        uri: photo?.webPath || 'native://timetable.jpg',
-        filename: 'timetable.jpg',
+        base64,
+        mimeType,
+        previewUrl,
+        uri: previewUrl || photo?.webPath || `native://timetable.${format}`,
+        filename: `timetable.${format === 'jpeg' ? 'jpg' : format}`,
         file: null,
         objectUrl: null
       };
@@ -374,7 +440,7 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
         resolve(result);
       };
 
-      input.addEventListener('change', () => {
+      input.addEventListener('change', async () => {
         const file = input.files && input.files[0];
         if (!file) {
           finish({ ok: false, cancelled: true });
@@ -384,14 +450,27 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
           typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
             ? URL.createObjectURL(file)
             : '';
-        finish({
-          ok: true,
-          cancelled: false,
-          file,
-          filename: file.name,
-          uri: objectUrl || `file://${file.name}`,
-          objectUrl
-        });
+        try {
+          const { base64, mimeType, dataUrl } = await readBlobAsBase64(file);
+          const previewUrl = objectUrl || dataUrl || `file://${file.name}`;
+          finish({
+            ok: true,
+            cancelled: false,
+            file,
+            filename: file.name,
+            base64,
+            mimeType,
+            previewUrl,
+            uri: previewUrl,
+            objectUrl
+          });
+        } catch (err) {
+          finish({
+            ok: false,
+            cancelled: false,
+            error: err?.message || 'Could not read selected image file'
+          });
+        }
       });
 
       input.addEventListener('cancel', () => {

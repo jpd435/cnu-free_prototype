@@ -690,7 +690,10 @@ export function createSeedState() {
       inboxFilter: 'All',
       inboxViewState: 'normal',
       friendsViewState: 'normal',
-      ocrSimulateError: false
+      ocrSimulateError: false,
+      ocrError: null,
+      googleAuthError: null,
+      googleAuthLoading: false
     }
   };
 }

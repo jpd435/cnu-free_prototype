@@ -43,7 +43,8 @@ import {
   triggerToastUndo
 } from './ui/toast.js';
 import { trapFocusInModal } from './ui/dialog.js';
-import { runMockOcr, cancelPendingOcr } from './ocr-mock.js';
+import { scanTimetableImage, cancelPendingOcr } from './ocr-mock.js';
+import { signInWithGoogle } from './auth-google.js';
 import {
   now,
   status,
@@ -1444,21 +1445,100 @@ function bindAppEvents(phoneFrame) {
       }
 
       /* --- Screen 26 / 27 / 28 / 24 / 25 / 4 / 29: Auth & Import --- */
+      case 'google-sign-in': {
+        haptics.light();
+        repo.dispatch('SET_UI', { googleAuthLoading: true, googleAuthError: null });
+        renderCurrentScreen();
+
+        const gRes = await signInWithGoogle();
+        if (!gRes.ok || !gRes.idToken) {
+          repo.dispatch('SET_UI', {
+            googleAuthLoading: false,
+            googleAuthError: gRes.reason || 'Google Sign-In could not be completed.'
+          });
+          renderCurrentScreen();
+          break;
+        }
+
+        try {
+          const authRes = await fetch('/api/auth/google', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken: gRes.idToken })
+          });
+          let data = null;
+          try {
+            data = await authRes.json();
+          } catch (_e) {}
+
+          if (!authRes.ok || !data?.ok || !data?.user) {
+            repo.dispatch('SET_UI', {
+              googleAuthLoading: false,
+              googleAuthError: data?.error || `Google Sign-In failed (HTTP ${authRes.status}).`
+            });
+            renderCurrentScreen();
+            break;
+          }
+
+          const storeRes = repo.dispatch('GOOGLE_AUTH_SUCCESS', {
+            user: data.user,
+            entries: data.entries,
+            isNewUser: data.isNewUser
+          });
+          if (!storeRes.ok) {
+            repo.dispatch('SET_UI', {
+              googleAuthLoading: false,
+              googleAuthError: storeRes.error || 'Could not complete Google Sign-In.'
+            });
+            renderCurrentScreen();
+            break;
+          }
+
+          haptics.success();
+          resetStacksTo(storeRes.nextScreen || '1');
+        } catch (err) {
+          repo.dispatch('SET_UI', {
+            googleAuthLoading: false,
+            googleAuthError: err?.message || 'Could not connect to server for Google Sign-In.'
+          });
+          renderCurrentScreen();
+        }
+        break;
+      }
+
       case 'open-auth-create': {
-        repo.dispatch('SET_UI', { authMode: 'create', authErrors: {}, forgotPasswordExpanded: false });
+        repo.dispatch('SET_UI', {
+          authMode: 'create',
+          authErrors: {},
+          googleAuthError: null,
+          googleAuthLoading: false,
+          forgotPasswordExpanded: false
+        });
         pushScreen('27');
         break;
       }
 
       case 'open-auth-signin': {
-        repo.dispatch('SET_UI', { authMode: 'signin', authErrors: {}, forgotPasswordExpanded: false });
+        repo.dispatch('SET_UI', {
+          authMode: 'signin',
+          authErrors: {},
+          googleAuthError: null,
+          googleAuthLoading: false,
+          forgotPasswordExpanded: false
+        });
         pushScreen('27');
         break;
       }
 
       case 'toggle-auth-mode': {
         const nextMode = state.ui.authMode === 'create' ? 'signin' : 'create';
-        repo.dispatch('SET_UI', { authMode: nextMode, authErrors: {}, forgotPasswordExpanded: false });
+        repo.dispatch('SET_UI', {
+          authMode: nextMode,
+          authErrors: {},
+          googleAuthError: null,
+          googleAuthLoading: false,
+          forgotPasswordExpanded: false
+        });
         renderCurrentScreen();
         break;
       }
@@ -1884,24 +1964,30 @@ async function startOcrScanFlow(pickedPhoto = null) {
   _ocrAbortController = new AbortController();
 
   if (pickedPhoto) {
-    repo.dispatch('SET_UI', { importedTimetablePhoto: pickedPhoto });
+    repo.dispatch('SET_UI', { importedTimetablePhoto: pickedPhoto, ocrError: null });
+  } else {
+    repo.dispatch('SET_UI', { ocrError: null });
   }
 
   pushScreen('24');
 
   const state = repo.getState();
-  const res = await runMockOcr({
+  const res = await scanTimetableImage({
     forceFailure: Boolean(state.forceOcrFailure),
-    delayMs: 2200,
     signal: _ocrAbortController.signal,
     image: pickedPhoto || state.ui?.importedTimetablePhoto
   });
 
   if (res.cancelled) return;
   if (res.ok) {
-    repo.dispatch('RESET_OCR_DRAFTS', {});
+    repo.dispatch('SET_OCR_DRAFTS', { drafts: res.drafts });
     pushScreen('4', { swapInPlace: true });
   } else {
+    repo.dispatch('SET_UI', {
+      ocrError:
+        res.error ||
+        'The image was too blurry or cropped to find time blocks. Try a clearer screenshot of your full week.'
+    });
     pushScreen('25', { swapInPlace: true });
   }
 }

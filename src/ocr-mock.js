@@ -100,65 +100,186 @@ export function createDefaultOcrDrafts() {
   });
 }
 
-let _pendingTimer = null;
-let _pendingResolve = null;
+let _activeAbortController = null;
 
 export function cancelPendingOcr() {
-  if (_pendingTimer) {
-    clearTimeout(_pendingTimer);
-    _pendingTimer = null;
-  }
-  if (_pendingResolve) {
-    const res = _pendingResolve;
-    _pendingResolve = null;
-    res({ ok: false, cancelled: true, error: null, drafts: [] });
+  if (_activeAbortController) {
+    try {
+      _activeAbortController.abort();
+    } catch (_e) {}
+    _activeAbortController = null;
   }
 }
 
-export function scanTimetableImage({ forceFailure = false, delayMs = OCR_SCAN_DELAY_MS, signal = null, image = null } = {}) {
+function normalizeClientOcrDrafts(rawList = []) {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .filter((item) => item && typeof item === 'object' && String(item.title || item.short || '').trim())
+    .map((item, idx) => {
+      const rawTitle = String(item.title || item.short || '').trim();
+      const parsed = parseScheduleTitle(rawTitle);
+      const detail = String(item.detail ?? item.room ?? parsed.detail ?? '').trim();
+      const short = String(item.short || parsed.short || rawTitle).trim();
+      const days = Array.isArray(item.days)
+        ? item.days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+        : typeof item.day === 'number'
+        ? [item.day]
+        : [];
+      const needsReview = Boolean(item.needsReview || item.flag === 'check_time');
+      return {
+        id: item.id || `ocr-${idx + 1}`,
+        title: parsed.title || rawTitle,
+        short,
+        detail,
+        code: item.code || short,
+        room: detail,
+        days,
+        start: Number(item.start),
+        end: Number(item.end),
+        repeat: item.repeat || 'weekly',
+        notes: item.notes || '',
+        needsReview,
+        flag: item.flag || (needsReview ? 'check_time' : null),
+        flagReason: item.flagReason || (needsReview ? 'Confirm detected day, time, or class details' : null)
+      };
+    });
+}
+
+export async function scanTimetableImage({
+  forceFailure = false,
+  signal = null,
+  image = null,
+  endpoint = '/api/ocr/import'
+} = {}) {
   cancelPendingOcr();
-  return new Promise((resolve) => {
-    _pendingResolve = resolve;
-    if (signal) {
-      if (signal.aborted) {
-        _pendingResolve = null;
-        resolve({ ok: false, cancelled: true, error: null, drafts: [], image: null });
-        return;
-      }
-      signal.addEventListener(
-        'abort',
-        () => {
-          cancelPendingOcr();
-        },
-        { once: true }
-      );
+
+  if (signal?.aborted) {
+    return { ok: false, cancelled: true, error: null, drafts: [], image: null };
+  }
+
+  // Dev toolbar toggle: short-circuit offline so Screen 25 can always be tested
+  if (forceFailure) {
+    return {
+      ok: false,
+      cancelled: false,
+      error: 'Simulated OCR failure (Force OCR failure is enabled). Try another photo or disable the dev toggle.',
+      drafts: [],
+      image
+    };
+  }
+
+  const imageBase64 = String(image?.base64 || image?.imageBase64 || '').trim();
+  const mimeType = String(image?.mimeType || image?.file?.type || 'image/jpeg').trim().toLowerCase();
+
+  if (!imageBase64) {
+    return {
+      ok: false,
+      cancelled: false,
+      error: 'No timetable image data found. Choose a clearer photo and try again.',
+      drafts: [],
+      image
+    };
+  }
+
+  const controller = new AbortController();
+  _activeAbortController = controller;
+
+  const onExternalAbort = () => {
+    controller.abort();
+  };
+  if (signal) {
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  try {
+    if (typeof fetch !== 'function') {
+      return {
+        ok: false,
+        cancelled: false,
+        error: 'OCR upload is unavailable in this environment.',
+        drafts: [],
+        image
+      };
     }
 
-    _pendingTimer = setTimeout(() => {
-      _pendingTimer = null;
-      _pendingResolve = null;
-      if (forceFailure) {
-        resolve({
-          ok: false,
-          cancelled: false,
-          error: 'Could not read timetable photo',
-          drafts: [],
-          image
-        });
-      } else {
-        resolve({
-          ok: true,
-          cancelled: false,
-          error: null,
-          drafts: createDefaultOcrDrafts(),
-          image
-        });
-      }
-    }, delayMs);
-  });
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64,
+        mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType
+      }),
+      signal: controller.signal
+    });
+
+    if (controller.signal.aborted || signal?.aborted) {
+      return { ok: false, cancelled: true, error: null, drafts: [], image };
+    }
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (_e) {
+      data = null;
+    }
+
+    if (!response.ok || !data?.ok) {
+      return {
+        ok: false,
+        cancelled: false,
+        error: data?.error || `Could not read timetable photo (HTTP ${response.status}).`,
+        drafts: [],
+        image
+      };
+    }
+
+    const rawDrafts = Array.isArray(data.drafts)
+      ? data.drafts
+      : Array.isArray(data.classes)
+      ? data.classes
+      : [];
+    const drafts = normalizeClientOcrDrafts(rawDrafts);
+
+    if (drafts.length === 0) {
+      return {
+        ok: false,
+        cancelled: false,
+        error: data?.error || 'No valid classes were detected in this timetable photo.',
+        drafts: [],
+        image
+      };
+    }
+
+    return {
+      ok: true,
+      cancelled: false,
+      error: null,
+      drafts,
+      image
+    };
+  } catch (err) {
+    if (controller.signal.aborted || signal?.aborted || err?.name === 'AbortError') {
+      return { ok: false, cancelled: true, error: null, drafts: [], image };
+    }
+    return {
+      ok: false,
+      cancelled: false,
+      error: err?.message || 'Could not reach the OCR server. Check your connection and try again.',
+      drafts: [],
+      image
+    };
+  } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+    if (_activeAbortController === controller) {
+      _activeAbortController = null;
+    }
+  }
 }
 
 export const runMockOcr = scanTimetableImage;
+export const runTimetableOcr = scanTimetableImage;
 
 export function countFlaggedOcrDrafts(drafts = []) {
   if (!Array.isArray(drafts)) return 0;

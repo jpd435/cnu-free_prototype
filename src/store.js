@@ -745,7 +745,7 @@ export function deleteEntry(payload = {}) {
  * 4. importEntries — Single write path for OCR timetable save (Screen 4 -> 29)
  */
 export function importEntries(payload = {}) {
-  const ownerId = payload.ownerId || 'francis';
+  const ownerId = payload.ownerId || _state.user?.id || 'francis';
   const drafts = payload.drafts || _state.ocrDrafts || [];
 
   if (!canSaveOcrDrafts(drafts)) {
@@ -2171,11 +2171,16 @@ export const repo = {
         // Save current user to accounts store before switching
         if (_state.user && _state.user.id) {
           const existingAcc = _state.accounts[_state.user.id];
-          _state.accounts[_state.user.id] = {
+          const savedCurrent = {
             ..._state.user,
-            password: existingAcc?.password || 'password123',
             entries: [...(_state.user.entries || [])]
           };
+          if (existingAcc?.password) {
+            savedCurrent.password = existingAcc.password;
+          } else if (_state.user.authProvider !== 'google') {
+            savedCurrent.password = 'password123';
+          }
+          _state.accounts[_state.user.id] = savedCurrent;
         }
 
         if (mode === 'create') {
@@ -2274,6 +2279,12 @@ export const repo = {
           }
 
           // Verify password
+          if (account.authProvider === 'google' && !account.password) {
+            return {
+              ok: false,
+              errors: { password: 'This account uses Continue with Google.' }
+            };
+          }
           const expectedPassword = account.password || 'password123';
           if (form.password !== expectedPassword) {
             return {
@@ -2310,6 +2321,111 @@ export const repo = {
 
           result = { ok: true, mode: 'signin', nextScreen: hasZeroClasses ? '28' : '1' };
         }
+        break;
+      }
+
+      case 'GOOGLE_AUTH_SUCCESS': {
+        const incomingUser = payload?.user;
+        if (!incomingUser || typeof incomingUser !== 'object') {
+          return { ok: false, error: 'Invalid Google user payload' };
+        }
+
+        const userId = String(
+          incomingUser.id || incomingUser.username || incomingUser.email?.split('@')[0] || ''
+        )
+          .trim()
+          .toLowerCase()
+          .replace(/^@/, '');
+        if (!userId) {
+          return { ok: false, error: 'Google user is missing an identifier' };
+        }
+
+        if (!_state.accounts) {
+          _state.accounts = {};
+        }
+
+        // Preserve current user record before switching accounts
+        if (_state.user && _state.user.id && _state.user.id !== userId) {
+          const existingCurrent = _state.accounts[_state.user.id];
+          const savedCurrent = {
+            ..._state.user,
+            entries: [...(_state.user.entries || [])]
+          };
+          if (existingCurrent?.password) {
+            savedCurrent.password = existingCurrent.password;
+          } else if (_state.user.authProvider !== 'google') {
+            savedCurrent.password = 'password123';
+          }
+          _state.accounts[_state.user.id] = savedCurrent;
+        }
+
+        const existingTarget = _state.accounts[userId];
+        const firstName = String(
+          incomingUser.firstName ||
+            incomingUser.name?.split(/\s+/)[0] ||
+            existingTarget?.firstName ||
+            userId
+        ).trim();
+        const lastName = String(
+          incomingUser.lastName !== undefined
+            ? incomingUser.lastName
+            : existingTarget?.lastName || ''
+        ).trim();
+        const fullName = incomingUser.name || (lastName ? `${firstName} ${lastName}` : firstName);
+        const initials =
+          incomingUser.initials ||
+          ((firstName[0] || 'U') + (lastName[0] || firstName[1] || '')).toUpperCase();
+        const resolvedEntries = Array.isArray(payload.entries)
+          ? cloneState(payload.entries)
+          : Array.isArray(incomingUser.entries)
+          ? cloneState(incomingUser.entries)
+          : cloneState(existingTarget?.entries || []);
+
+        // Build isolated account without storing any password field
+        const googleAccount = {
+          id: userId,
+          username: String(incomingUser.username || existingTarget?.username || userId)
+            .trim()
+            .toLowerCase(),
+          email: String(incomingUser.email || existingTarget?.email || `${userId}@cnu.edu.ph`)
+            .trim()
+            .toLowerCase(),
+          googleSub: incomingUser.googleSub || existingTarget?.googleSub || null,
+          authProvider: 'google',
+          firstName,
+          lastName,
+          name: fullName,
+          initials,
+          shortInitial: firstName[0].toUpperCase(),
+          avatarClass: incomingUser.avatarClass || existingTarget?.avatarClass || 'av-mint',
+          timezone: 'Asia/Manila',
+          timeZone: 'Asia/Manila',
+          entries: resolvedEntries,
+          privacyConfig: cloneState(existingTarget?.privacyConfig || _state.privacy || {})
+        };
+
+        _state.accounts[userId] = googleAccount;
+        _state.user = cloneState(googleAccount);
+        _state.scheduleRev = (_state.scheduleRev || 1) + 1;
+        _state.ownerScheduleRev[userId] = (_state.ownerScheduleRev[userId] || 1) + 1;
+        invalidateSelectorsForChange({ ownerId: userId });
+
+        const hasZeroClasses = resolvedEntries.length === 0;
+        _state.session = {
+          loggedIn: true,
+          userId: _state.user.id,
+          onboarding: hasZeroClasses,
+          signedOutNotice: false
+        };
+        _state.ui.googleAuthError = null;
+        _state.ui.googleAuthLoading = false;
+
+        result = {
+          ok: true,
+          mode: 'google',
+          isNewUser: Boolean(payload.isNewUser),
+          nextScreen: hasZeroClasses ? '28' : '1'
+        };
         break;
       }
 
@@ -2957,6 +3073,13 @@ export const repo = {
 
       case 'RESET_OCR_DRAFTS': {
         _state.ocrDrafts = createDefaultOcrDrafts();
+        _state.ui.ocrError = null;
+        break;
+      }
+
+      case 'SET_OCR_DRAFTS': {
+        _state.ocrDrafts = Array.isArray(payload.drafts) ? cloneState(payload.drafts) : [];
+        _state.ui.ocrError = null;
         break;
       }
 
