@@ -682,7 +682,7 @@ export function createSeedState() {
         firstName: 'Francis',
         lastName: '',
         username: 'francis',
-        email: 'francis@cnu.edu.ph',
+        email: '',
         password: 'password123'
       },
       forgotPasswordEmail: 'francis@cnu.edu.ph',
@@ -728,14 +728,23 @@ export function migrateState(stored) {
   if (!stored || typeof stored !== 'object') {
     return createSeedState();
   }
-  if (stored.schemaVersion !== SCHEMA_VERSION || stored.user?.id !== 'francis') {
+  if (stored.schemaVersion !== SCHEMA_VERSION) {
     return createSeedState();
   }
   const seed = createSeedState();
+  const isSeedUser = !stored.user?.id || stored.user.id === seed.user.id;
+  const mergedUser = isSeedUser
+    ? { ...seed.user, ...(stored.user || {}) }
+    : {
+        ...seed.user,
+        ...stored.user,
+        email: stored.user.email || `${stored.user.username || stored.user.id}@cnu.edu.ph`,
+        entries: Array.isArray(stored.user.entries) ? stored.user.entries : []
+      };
   return {
     ...seed,
     ...stored,
-    user: { ...seed.user, ...(stored.user || {}) },
+    user: mergedUser,
     ui: { ...seed.ui, ...(stored.ui || {}) },
     schemaVersion: SCHEMA_VERSION
   };

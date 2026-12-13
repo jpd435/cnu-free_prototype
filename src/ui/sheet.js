@@ -15,6 +15,15 @@ import { renderAvatar, AVATAR_PALETTE, escapeHtml } from './avatar.js';
 import { selectActiveShareLinks, selectExpiredShareLinks } from '../store.js';
 import { validateProfileForm, validateGroupName } from '../validators.js';
 
+function resolveShareLinkUrl(link) {
+  if (link?.url) return link.url;
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://cnufree.com';
+  return `${origin}/s/${link?.token || link?.id || ''}`;
+}
+
 /**
  * Sheet 14: Share your schedule
  */
@@ -28,7 +37,7 @@ export function renderShareLinkSheet(state) {
   const activeLinks = selectActiveShareLinks(state);
   const expiredLinks = selectExpiredShareLinks(state);
   const currentLink = activeLinks[0] || state.shareLinks?.[0] || { id: `${state.user.username}_8472` };
-  const displayUrl = `cnufree.com/s/${currentLink.id}`;
+  const displayUrl = resolveShareLinkUrl(currentLink);
 
   return `
     <div class="overlay-backdrop" data-action="close-overlay">
@@ -110,7 +119,7 @@ export function renderShareLinkSheet(state) {
                   (link) => `
                     <div class="card card-pad row" style="padding:10px 14px; margin-bottom:8px;">
                       <div class="row-body">
-                        <div class="row-title" style="font-size:13px;">cnufree.com/s/${escapeHtml(link.id)}</div>
+                        <div class="row-title" style="font-size:13px;">${escapeHtml(resolveShareLinkUrl(link))}</div>
                         <div class="row-sub">${link.audience === 'full' ? 'Full schedule' : link.audience === 'specific_hours' ? 'Specific hours' : 'Free or busy'} · Expires ${escapeHtml(link.expiresLabel)}</div>
                       </div>
                       <button type="button" class="section-action" style="margin-right:8px;" data-action="open-share-preview" data-link-id="${escapeHtml(link.id)}">Open preview</button>
@@ -130,7 +139,7 @@ export function renderShareLinkSheet(state) {
                   (link) => `
                     <div class="card card-pad row" style="padding:10px 14px; background:#F5F7F6; margin-bottom:8px;">
                       <div class="row-body">
-                        <div class="row-title" style="font-size:13px; color:#5A6862;">cnufree.com/s/${escapeHtml(link.id)}</div>
+                        <div class="row-title" style="font-size:13px; color:#5A6862;">${escapeHtml(resolveShareLinkUrl(link))}</div>
                         <div class="row-sub">Expired ${escapeHtml(link.expiresLabel)}</div>
                       </div>
                       <button type="button" class="section-action" data-action="delete-expired-link" data-link-id="${escapeHtml(link.id)}">Delete</button>

@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createSeedState } from '../src/seed.js';
+import { createSeedState, migrateState } from '../src/seed.js';
 import {
   now,
   status,
@@ -878,6 +878,298 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       const validName = validateGroupName('Study Group A', []);
       expect(validName.valid).toBe(true);
       expect(validName.cleanName).toBe('Study Group A');
+    });
+
+    it('Share-link token parity — CREATE_SHARE_LINK passes client token and backend accepts/enforces it across GET and DELETE', async () => {
+      repo.resetToSeed();
+      resetDatabase();
+
+      const capturedRequests = [];
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = async (url, init) => {
+        capturedRequests.push({ url, init });
+        return { ok: true, json: async () => ({ ok: true }) };
+      };
+
+      let linkRes;
+      try {
+        linkRes = repo.dispatch('CREATE_SHARE_LINK', {
+          audience: 'free_busy',
+          expiryDays: 7
+        });
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+
+      expect(linkRes.ok).toBe(true);
+      const clientToken = linkRes.link.token;
+      expect(clientToken).toMatch(/^[a-f0-9]{32}$/);
+
+      const postCall = capturedRequests.find((r) => r.url === '/api/share-links');
+      expect(postCall).toBeDefined();
+      const sentBody = JSON.parse(postCall.init.body);
+      expect(sentBody.token).toBe(clientToken);
+
+      // Server accepts client-generated token and stores under the exact same key
+      const { req: createReq, res: createRes } = createMockReqRes({
+        method: 'POST',
+        url: '/api/share-links',
+        body: sentBody
+      });
+      await handleApiRequest(createReq, createRes);
+      expect(createRes.getStatus()).toBe(201);
+      expect(createRes.getBody().token).toBe(clientToken);
+      expect(getDatabase().shareLinks[clientToken]).toBeDefined();
+
+      // GET /api/s/:token resolves using client token
+      const { req: getReq, res: getRes } = createMockReqRes({
+        method: 'GET',
+        url: `/api/s/${clientToken}`
+      });
+      await handleApiRequest(getReq, getRes);
+      expect(getRes.getStatus()).toBe(200);
+      expect(getRes.getBody().link.token).toBe(clientToken);
+
+      // DELETE /api/share-links/:token revokes the exact same token
+      const { req: delReq, res: delRes } = createMockReqRes({
+        method: 'DELETE',
+        url: `/api/share-links/${clientToken}`
+      });
+      await handleApiRequest(delReq, delRes);
+      expect(delRes.getStatus()).toBe(200);
+
+      const { req: afterRevReq, res: afterRevRes } = createMockReqRes({
+        method: 'GET',
+        url: `/api/s/${clientToken}`
+      });
+      await handleApiRequest(afterRevReq, afterRevRes);
+      expect(afterRevRes.getStatus()).toBe(410);
+      expect(afterRevRes.getBody().revoked).toBe(true);
+
+      // Rejects malformed client tokens (<16 chars or non-hex)
+      const { req: badTokReq, res: badTokRes } = createMockReqRes({
+        method: 'POST',
+        url: '/api/share-links',
+        body: { ownerId: 'francis', token: 'not-valid-token!', audience: 'free_busy', expiryDays: 7 }
+      });
+      await handleApiRequest(badTokReq, badTokRes);
+      expect(badTokRes.getStatus()).toBe(400);
+    });
+
+    it('Share-link privacy filtering — free_busy strips details without 9–5 filtering, specific_hours filters and strips, Screen 38 aligns rail/status/CTA', async () => {
+      resetDatabase();
+
+      // 1. free_busy link: keeps all 17 Francis entries (including 8:00 AM and 6:00 PM) and strips class details
+      const { req: fbCreateReq, res: fbCreateRes } = createMockReqRes({
+        method: 'POST',
+        url: '/api/share-links',
+        body: { ownerId: 'francis', audience: 'free_busy', expiryDays: 7, hoursStart: 540, hoursEnd: 1020 }
+      });
+      await handleApiRequest(fbCreateReq, fbCreateRes);
+      expect(fbCreateRes.getStatus()).toBe(201);
+      const fbToken = fbCreateRes.getBody().token;
+
+      const { req: fbGetReq, res: fbGetRes } = createMockReqRes({
+        method: 'GET',
+        url: `/api/s/${fbToken}`
+      });
+      await handleApiRequest(fbGetReq, fbGetRes);
+      expect(fbGetRes.getStatus()).toBe(200);
+      const fbEntries = fbGetRes.getBody().entries;
+      expect(fbEntries).toHaveLength(17);
+      expect(fbEntries.some((e) => e.start === 480)).toBe(true);
+      expect(fbEntries.some((e) => e.start === 1080)).toBe(true);
+      for (const entry of fbEntries) {
+        expect(entry.title).toBeUndefined();
+        expect(entry.short).toBeUndefined();
+        expect(entry.detail).toBeUndefined();
+        expect(entry.room).toBeUndefined();
+        expect(entry.code).toBeUndefined();
+      }
+
+      // 2. full link: keeps all 17 entries with titles intact
+      const { req: fullCreateReq, res: fullCreateRes } = createMockReqRes({
+        method: 'POST',
+        url: '/api/share-links',
+        body: { ownerId: 'francis', audience: 'full', expiryDays: 7, hoursStart: 540, hoursEnd: 1020 }
+      });
+      await handleApiRequest(fullCreateReq, fullCreateRes);
+      const fullToken = fullCreateRes.getBody().token;
+
+      const { req: fullGetReq, res: fullGetRes } = createMockReqRes({
+        method: 'GET',
+        url: `/api/s/${fullToken}`
+      });
+      await handleApiRequest(fullGetReq, fullGetRes);
+      expect(fullGetRes.getStatus()).toBe(200);
+      const fullEntries = fullGetRes.getBody().entries;
+      expect(fullEntries).toHaveLength(17);
+      expect(fullEntries.every((e) => typeof e.title === 'string' && e.title.length > 0)).toBe(true);
+
+      // 3. specific_hours link (9:00 AM–5:00 PM): filters out outside-window entries AND strips titles
+      const { req: shCreateReq, res: shCreateRes } = createMockReqRes({
+        method: 'POST',
+        url: '/api/share-links',
+        body: { ownerId: 'francis', audience: 'specific_hours', expiryDays: 7, hoursStart: 540, hoursEnd: 1020 }
+      });
+      await handleApiRequest(shCreateReq, shCreateRes);
+      const shToken = shCreateRes.getBody().token;
+
+      const { req: shGetReq, res: shGetRes } = createMockReqRes({
+        method: 'GET',
+        url: `/api/s/${shToken}`
+      });
+      await handleApiRequest(shGetReq, shGetRes);
+      expect(shGetRes.getStatus()).toBe(200);
+      const shEntries = shGetRes.getBody().entries;
+      expect(shEntries).toHaveLength(13);
+      expect(shEntries.every((e) => e.start < 1020 && e.end > 540)).toBe(true);
+      for (const entry of shEntries) {
+        expect(entry.title).toBeUndefined();
+        expect(entry.short).toBeUndefined();
+        expect(entry.detail).toBeUndefined();
+        expect(entry.room).toBeUndefined();
+      }
+
+      // 4. Screen 38 aligns hour rail with specific_hours, shows ownerPerson.firstName in CTA, and resolves external status
+      repo.resetToSeed();
+      setClockPreset('Tue 09:41');
+      repo.dispatch('LOAD_EXTERNAL_SHARE_LINK', {
+        link: {
+          id: 'ext_specific_001',
+          token: 'ext_specific_001',
+          ownerId: 'gian',
+          audience: 'specific_hours',
+          hoursStart: 540,
+          hoursEnd: 1020,
+          expiresLabel: '7 days left'
+        },
+        owner: {
+          id: 'gian',
+          username: 'gian',
+          firstName: 'Gian',
+          name: 'Gian',
+          avatarClass: 'av-mint'
+        },
+        entries: [{ id: 'g-busy-1', day: 1, start: 540, end: 630 }]
+      });
+
+      const html38 = renderBaseScreenContent('38', repo.getState());
+      expect(html38).toContain('<span>9A</span>');
+      expect(html38).toContain('<span>5P</span>');
+      expect(html38).not.toContain('<span>7A</span>');
+      expect(html38).not.toContain('<span>9P</span>');
+      expect(html38).toContain('Find a time with Gian');
+      expect(html38).not.toContain('Find a time with Francis');
+      expect(html38).toContain('Busy · Until 10:30 AM');
+    });
+
+    it('specific_hours validation — allows specific_hours, normalizes HH:MM strings, and enforces hoursStart < hoursEnd', () => {
+      const validStr = validateShareLinkConfig({
+        audience: 'specific_hours',
+        expiryDays: 7,
+        hoursStart: '09:00',
+        hoursEnd: '17:00'
+      });
+      expect(validStr.valid).toBe(true);
+      expect(validStr.hoursStart).toBe(540);
+      expect(validStr.hoursEnd).toBe(1020);
+
+      const reversedStr = validateShareLinkConfig({
+        audience: 'specific_hours',
+        expiryDays: 7,
+        hoursStart: '17:00',
+        hoursEnd: '09:00'
+      });
+      expect(reversedStr.valid).toBe(false);
+
+      const equalStr = validateShareLinkConfig({
+        audience: 'specific_hours',
+        expiryDays: 7,
+        hoursStart: '12:00',
+        hoursEnd: '12:00'
+      });
+      expect(equalStr.valid).toBe(false);
+
+      const invalidClock = validateShareLinkConfig({
+        audience: 'specific_hours',
+        expiryDays: 7,
+        hoursStart: '25:99',
+        hoursEnd: '17:00'
+      });
+      expect(invalidClock.valid).toBe(false);
+
+      repo.resetToSeed();
+      const createRes = repo.dispatch('CREATE_SHARE_LINK', {
+        audience: 'specific_hours',
+        expiryDays: 7,
+        hoursStart: '10:00',
+        hoursEnd: '16:00'
+      });
+      expect(createRes.ok).toBe(true);
+      expect(createRes.link.audience).toBe('specific_hours');
+      expect(createRes.link.hoursStart).toBe(600);
+      expect(createRes.link.hoursEnd).toBe(960);
+    });
+
+    it('Multi-account persistence & registration — preserves non-francis state across reload and prevents seed email leak', async () => {
+      repo.resetToSeed();
+
+      // Default seed authForm must not pre-fill francis@cnu.edu.ph
+      expect(repo.getState().ui.authForm.email).toBe('');
+
+      // Register a new user without providing an email
+      const regRes = repo.dispatch('AUTH_SUBMIT', {
+        mode: 'create',
+        firstName: 'Bianca',
+        lastName: 'Cruz',
+        username: 'biancacruz',
+        password: 'password123'
+      });
+      expect(regRes.ok).toBe(true);
+      expect(repo.getState().user.id).toBe('biancacruz');
+      expect(repo.getState().user.email).toBe('biancacruz@cnu.edu.ph');
+      expect(repo.getState().user.email).not.toBe('francis@cnu.edu.ph');
+
+      // Also guard against stale authForm.email === 'francis@cnu.edu.ph'
+      repo.dispatch('SET_UI', {
+        authForm: { ...repo.getState().ui.authForm, email: 'francis@cnu.edu.ph' }
+      });
+      const regRes2 = repo.dispatch('AUTH_SUBMIT', {
+        mode: 'create',
+        firstName: 'Carlo',
+        username: 'carlo',
+        password: 'password123'
+      });
+      expect(regRes2.ok).toBe(true);
+      expect(repo.getState().user.email).toBe('carlo@cnu.edu.ph');
+
+      // Add a class to Carlo and simulate reload via migrateState and native hydration
+      const addRes = repo.addEntry({
+        title: 'Linear Algebra (MATH201)',
+        days: [0],
+        start: 540,
+        end: 630
+      });
+      expect(addRes.ok).toBe(true);
+
+      const snapshot = JSON.parse(JSON.stringify(repo.getState()));
+      const migrated = migrateState(snapshot);
+      expect(migrated.user.id).toBe('carlo');
+      expect(migrated.user.username).toBe('carlo');
+      expect(migrated.user.email).toBe('carlo@cnu.edu.ph');
+      expect(migrated.user.entries).toHaveLength(1);
+      expect(migrated.user.entries[0].title).toBe('Linear Algebra (MATH201)');
+
+      // Full reload via storageBridge + hydrateFromNativeStorage preserves Carlo
+      storageBridge.setSync(STORAGE_KEY, JSON.stringify({ ...snapshot, _savedAt: Date.now() }));
+      await repo.hydrateFromNativeStorage();
+      expect(repo.getState().user.id).toBe('carlo');
+      expect(repo.getState().user.entries).toHaveLength(1);
+
+      // Outdated schemaVersion still resets cleanly
+      const outdated = migrateState({ ...snapshot, schemaVersion: 1 });
+      expect(outdated.user.id).toBe('francis');
     });
   });
 });

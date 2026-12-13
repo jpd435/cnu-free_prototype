@@ -33,7 +33,7 @@ export function renderMeScreen(state) {
       : 'Friends · Free or busy';
 
   const notifSummary = [
-    state.notificationSettings?.newRequests ? 'Requests' : null,
+    state.notificationSettings?.friendRequests ? 'Requests' : null,
     state.notificationSettings?.scheduleUpdates ? 'updates' : null
   ]
     .filter(Boolean)
@@ -187,7 +187,7 @@ export function renderMeScreen(state) {
  */
 export function renderNotificationSettingsScreen(state) {
   const ns = state.notificationSettings || {
-    newRequests: true,
+    friendRequests: true,
     requestAccepted: true,
     scheduleUpdates: true
   };
@@ -218,8 +218,8 @@ export function renderNotificationSettingsScreen(state) {
               type="checkbox"
               class="toggle-switch"
               data-action="toggle-notif-setting"
-              data-key="newRequests"
-              ${ns.newRequests ? 'checked' : ''}
+              data-key="friendRequests"
+              ${ns.friendRequests ? 'checked' : ''}
             />
           </label>
           <label class="row" style="cursor:pointer;">

@@ -271,25 +271,48 @@ export function validateProposalInput(payload = {}, existingFriendIds = []) {
   return { valid: true, error: null };
 }
 
+function normalizeShareMinutes(value, fallback) {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value >= 0 && value <= 1440 ? value : NaN;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    const h24 = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+    if (h24) {
+      const h = parseInt(h24[1], 10);
+      const m = parseInt(h24[2], 10);
+      if (h > 24 || m > 59 || (h === 24 && m > 0)) return NaN;
+      return h * 60 + m;
+    }
+    const parsed = parseTimeToMinutes(trimmed);
+    return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1440 ? parsed : NaN;
+  }
+  return NaN;
+}
+
 /**
  * Validates share link generation configuration (P1 Fix #9).
  */
 export function validateShareLinkConfig(config = {}) {
-  const validAudiences = ['full', 'free_busy', 'free_only', 'busy_only'];
+  const validAudiences = ['full', 'free_busy', 'specific_hours', 'free_only', 'busy_only'];
   const audience = config.audience || 'free_busy';
   if (!validAudiences.includes(audience)) {
     return { valid: false, error: `Invalid audience mode: ${audience}` };
   }
-  const expiryDays = Number(config.expiryDays);
+  const expiryDays = config.expiryDays === undefined ? 7 : Number(config.expiryDays);
   if (!Number.isInteger(expiryDays) || expiryDays < 1 || expiryDays > 30) {
     return { valid: false, error: 'Expiry must be between 1 and 30 days' };
   }
-  const start = typeof config.hoursStart === 'number' ? config.hoursStart : 540;
-  const end = typeof config.hoursEnd === 'number' ? config.hoursEnd : 1020;
+  const start = normalizeShareMinutes(config.hoursStart, 540);
+  const end = normalizeShareMinutes(config.hoursEnd, 1020);
+  if (Number.isNaN(start) || Number.isNaN(end)) {
+    return { valid: false, error: 'Enter valid share hours start and end times' };
+  }
   if (start >= end) {
     return { valid: false, error: 'Share hours start time must be before end time' };
   }
-  return { valid: true, error: null };
+  return { valid: true, error: null, hoursStart: start, hoursEnd: end };
 }
 
 /**

@@ -307,9 +307,34 @@ export async function handleApiRequest(req, res) {
       return sendJson(res, 404, { ok: false, error: 'Owner user not found' });
     }
 
+    let token;
+    if (body.token !== undefined && body.token !== null && body.token !== '') {
+      const candidate = typeof body.token === 'string' ? body.token.trim().toLowerCase() : '';
+      if (!/^[a-f0-9]{16,64}$/.test(candidate)) {
+        return sendJson(res, 400, { ok: false, error: 'Invalid share token format' });
+      }
+      token = candidate;
+    } else {
+      // 128-bit unguessable random hex token
+      token = crypto.randomBytes(16).toString('hex');
+    }
+
+    const parseMinutes = (val, fallback) => {
+      if (typeof val === 'number' && Number.isFinite(val)) return val;
+      if (typeof val === 'string') {
+        const m = val.trim().match(/^(\d{1,2}):(\d{2})$/);
+        if (m) {
+          const h = parseInt(m[1], 10);
+          const min = parseInt(m[2], 10);
+          if (h >= 0 && h <= 24 && min >= 0 && min <= 59 && !(h === 24 && min > 0)) {
+            return h * 60 + min;
+          }
+        }
+      }
+      return fallback;
+    };
+
     const expiryDays = Number(body.expiryDays) || 7;
-    // 128-bit unguessable random hex token
-    const token = crypto.randomBytes(16).toString('hex');
     const nowMs = Date.now();
     const expiresAt = nowMs + expiryDays * 86400000;
 
@@ -319,8 +344,8 @@ export async function handleApiRequest(req, res) {
       ownerId,
       audience: body.audience || 'free_busy',
       mode: body.audience || 'free_busy',
-      hoursStart: typeof body.hoursStart === 'number' ? body.hoursStart : 540,
-      hoursEnd: typeof body.hoursEnd === 'number' ? body.hoursEnd : 1020,
+      hoursStart: parseMinutes(body.hoursStart, 540),
+      hoursEnd: parseMinutes(body.hoursEnd, 1020),
       createdAt: nowMs,
       expiresAt,
       expiryDays,
@@ -363,10 +388,21 @@ export async function handleApiRequest(req, res) {
       return sendJson(res, 404, { ok: false, error: 'Owner account no longer exists' });
     }
 
-    // Filter owner's entries by shared hours window
-    const sharedEntries = (owner.entries || []).filter((e) => {
-      return e.start < link.hoursEnd && e.end > link.hoursStart;
-    });
+    // Only filter owner's entries by hoursStart/hoursEnd when audience === 'specific_hours'
+    const rawEntries = owner.entries || [];
+    const filteredEntries =
+      link.audience === 'specific_hours'
+        ? rawEntries.filter((e) => e.start < link.hoursEnd && e.end > link.hoursStart)
+        : rawEntries;
+
+    // Strip class details whenever audience !== 'full'
+    const sharedEntries =
+      link.audience === 'full'
+        ? filteredEntries.map((e) => ({ ...e }))
+        : filteredEntries.map((e) => {
+            const { title, short, detail, room, code, notes, ...rest } = e;
+            return rest;
+          });
 
     return sendJson(res, 200, {
       ok: true,

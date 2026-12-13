@@ -12,14 +12,21 @@ import { canSaveOcrDrafts, countFlaggedOcrDrafts } from '../ocr-mock.js';
 /**
  * Screen 26: Signed Out / Welcome (Section 6.1)
  */
-export function renderWelcomeScreen() {
+export function renderWelcomeScreen(state) {
+  const showSignedOutNotice = state?.session?.signedOutNotice === true;
   return `
     <div class="screen-scroll no-nav" data-screen-id="26">
       <div style="padding:20px 16px 10px; display:flex; flex-direction:column; gap:14px;">
-        <div style="display:inline-flex; align-items:center; gap:8px; background:#E3E8E5; padding:6px 12px; border-radius:999px; align-self:flex-start; font-size:12px; font-weight:700; color:#3E4B45;">
-          <span style="width:7px; height:7px; border-radius:50%; background:#5A6862;"></span>
-          You've been signed out.
-        </div>
+        ${
+          showSignedOutNotice
+            ? `
+              <div style="display:inline-flex; align-items:center; gap:8px; background:#E3E8E5; padding:6px 12px; border-radius:999px; align-self:flex-start; font-size:12px; font-weight:700; color:#3E4B45;">
+                <span style="width:7px; height:7px; border-radius:50%; background:#5A6862;"></span>
+                You've been signed out.
+              </div>
+            `
+            : ''
+        }
 
         <div class="card-dark" style="padding:22px 20px;">
           <div style="display:flex; align-items:center; gap:10px; margin-bottom:14px;">

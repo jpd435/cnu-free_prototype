@@ -221,7 +221,7 @@ function renderFriendRow(friend, st) {
     const shortTitle = st.currentEntry?.short || st.currentEntry?.code || 'In class';
     const detailRoom = st.currentEntry?.detail || st.currentEntry?.room;
     const roomStr = detailRoom ? ` (${detailRoom})` : '';
-    const until = st.untilFormatted ? `until ${st.untilFormatted}` : 'later';
+    const until = st.untilFormatted || 'later';
     subLine = `${escapeHtml(shortTitle)}${escapeHtml(roomStr)} until ${escapeHtml(until)}`;
     rightControl = `<span class="pill-busy status-pill" data-person-id="${escapeHtml(friend.id)}" data-person-state="busy" style="flex-shrink:0;">Busy</span>`;
   }

@@ -28,6 +28,56 @@ import {
 import { privacyLevelToLabel } from '../privacy.js';
 import { selectActiveShareLinks, selectShareLinkStatus } from '../store.js';
 
+function resolveShareLinkUrl(link) {
+  if (link?.url) return link.url;
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://cnufree.com';
+  return `${origin}/s/${link?.token || link?.id || ''}`;
+}
+
+function formatCompactHourLabel(minutes) {
+  const clamped = ((Math.round(minutes) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  const suffix = h24 >= 12 ? 'P' : 'A';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return m === 0 ? `${h12}${suffix}` : `${h12}:${String(m).padStart(2, '0')}${suffix}`;
+}
+
+function buildTimelineTicks(canvasStart, canvasEnd) {
+  if (canvasStart === DAY_WINDOW_START && canvasEnd === DAY_WINDOW_END) {
+    return {
+      evenlySpaced: true,
+      ticks: TIMELINE_HOUR_LABELS.map((label, idx) => ({
+        minutes: DAY_WINDOW_START + idx * 60,
+        label
+      }))
+    };
+  }
+  const ticks = [];
+  const step = 60;
+  const evenlySpaced = canvasStart % 60 === 0 && canvasEnd % 60 === 0;
+  if (evenlySpaced) {
+    for (let m = canvasStart; m <= canvasEnd; m += step) {
+      ticks.push({ minutes: m, label: formatCompactHourLabel(m) });
+    }
+  } else {
+    ticks.push({ minutes: canvasStart, label: formatCompactHourLabel(canvasStart) });
+    const firstWhole = Math.ceil(canvasStart / 60) * 60;
+    for (let m = firstWhole; m < canvasEnd; m += step) {
+      if (m > canvasStart) {
+        ticks.push({ minutes: m, label: formatCompactHourLabel(m) });
+      }
+    }
+    if (ticks[ticks.length - 1].minutes !== canvasEnd) {
+      ticks.push({ minutes: canvasEnd, label: formatCompactHourLabel(canvasEnd) });
+    }
+  }
+  return { evenlySpaced, ticks };
+}
+
 export function renderPrivacySharingScreen(state) {
   const cfg = state.user.privacyConfig || {
     globalAudience: 'friends',
@@ -206,7 +256,7 @@ export function renderPrivacySharingScreen(state) {
               <div class="card card-pad">
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
                   <div>
-                    <div class="row-title">cnufree.com/s/${escapeHtml(currentLink.id)}</div>
+                    <div class="row-title">${escapeHtml(resolveShareLinkUrl(currentLink))}</div>
                     <div class="row-sub">${
                       currentLink.audience === 'full'
                         ? 'Full schedule'
@@ -403,7 +453,13 @@ export function renderPublicShareScreen(state) {
     link?.owner ||
     (link?.ownerId && link.ownerId !== state.user?.id ? (state.friends || []).find((f) => f.id === link.ownerId) : null) ||
     state.user;
-  const userSt = status(ownerPerson, currentNow, 'self', state.groups);
+  const resolvedEntries = Array.isArray(link?.entries) ? link.entries : ownerPerson?.entries || [];
+  const statusTarget = {
+    ...ownerPerson,
+    isUser: true,
+    entries: resolvedEntries
+  };
+  const userSt = status(statusTarget, currentNow, statusTarget.id || 'self', state.groups);
 
   return `
     <div class="screen-scroll no-nav" data-screen-id="38">
@@ -467,16 +523,16 @@ function renderActivePublicShareBody(state, link, dayIndex, currentNow, userSt) 
     (link?.ownerId && link.ownerId !== state.user?.id ? (state.friends || []).find((f) => f.id === link.ownerId) : null) ||
     state.user;
   const showFull = link.audience === 'full';
-  const canvasStart = link.audience === 'specific_hours' ? (link.hoursStart || 9 * 60) : DAY_WINDOW_START;
-  const canvasEnd = link.audience === 'specific_hours' ? (link.hoursEnd || 17 * 60) : DAY_WINDOW_END;
+  const canvasStart = link.audience === 'specific_hours' ? (link.hoursStart ?? 9 * 60) : DAY_WINDOW_START;
+  const canvasEnd = link.audience === 'specific_hours' ? (link.hoursEnd ?? 17 * 60) : DAY_WINDOW_END;
   const canvasSpan = Math.max(60, canvasEnd - canvasStart);
+  const { evenlySpaced, ticks } = buildTimelineTicks(canvasStart, canvasEnd);
   const weekDates = getWeekDates(currentNow);
   const nowPct = Math.max(0, Math.min(100, ((currentNow.minutes - canvasStart) / canvasSpan) * 100));
 
-  const entries =
-    link.entries && link.entries.length > 0
-      ? getEntriesForDay({ entries: link.entries }, dayIndex)
-      : getEntriesForDay(ownerPerson, dayIndex);
+  const entries = Array.isArray(link.entries)
+    ? getEntriesForDay({ entries: link.entries }, dayIndex)
+    : getEntriesForDay(ownerPerson, dayIndex);
   const freeIntervals = computeFreeIntervals({ entries }, dayIndex, canvasStart, canvasEnd);
 
   return `
@@ -529,13 +585,23 @@ function renderActivePublicShareBody(state, link, dayIndex, currentNow, userSt) 
       <div class="timeline-scroll" data-timeline-scroll="public-share" style="max-height:280px; overflow-y:auto;">
         <div class="timeline-wrap" style="height:640px;">
           <div class="timeline-hours">
-            ${TIMELINE_HOUR_LABELS.map((lbl) => `<span>${lbl}</span>`).join('')}
+            ${ticks
+              .map((tick, idx) => {
+                if (evenlySpaced) return `<span>${tick.label}</span>`;
+                const pct = ((tick.minutes - canvasStart) / canvasSpan) * 100;
+                const transform =
+                  idx === 0 ? 'none' : idx === ticks.length - 1 ? 'translateY(-100%)' : 'translateY(-50%)';
+                return `<span style="position:absolute; top:${pct.toFixed(2)}%; transform:${transform};">${tick.label}</span>`;
+              })
+              .join('')}
           </div>
           <div class="timeline-canvas">
-            ${TIMELINE_HOUR_LABELS.map((_, idx) => {
-              const pct = (idx / (TIMELINE_HOUR_LABELS.length - 1)) * 100;
-              return `<div class="tl-grid-line" style="top:${pct.toFixed(2)}%;"></div>`;
-            }).join('')}
+            ${ticks
+              .map((tick) => {
+                const pct = ((tick.minutes - canvasStart) / canvasSpan) * 100;
+                return `<div class="tl-grid-line" style="top:${pct.toFixed(2)}%;"></div>`;
+              })
+              .join('')}
 
             ${freeIntervals
               .filter((f) => f.end - f.start >= 30)
@@ -591,7 +657,7 @@ function renderActivePublicShareBody(state, link, dayIndex, currentNow, userSt) 
     <div class="card-dark" style="padding:14px 16px;">
       <div style="display:flex; justify-content:space-between; align-items:center;">
         <div>
-          <div style="font-family:var(--font-display); font-size:16px; font-weight:800; color:#FFF;">Find a time with ${escapeHtml(state.user.firstName)}</div>
+          <div style="font-family:var(--font-display); font-size:16px; font-weight:800; color:#FFF;">Find a time with ${escapeHtml(ownerPerson.firstName || ownerPerson.name)}</div>
           <div style="font-size:12px; color:#B7C6BF;">Compare your schedule automatically on CNU Free</div>
         </div>
         <button

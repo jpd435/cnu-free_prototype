@@ -138,7 +138,7 @@ function ensureScheduleRevs(state) {
     state.accounts[state.user.id || 'francis'] = {
       id: state.user.id || 'francis',
       username: state.user.username || 'francis',
-      email: state.user.email || 'francis@cnu.edu.ph',
+      email: state.user.email || `${state.user.username || state.user.id || 'francis'}@cnu.edu.ph`,
       password: 'password123',
       firstName: state.user.firstName || 'Francis',
       lastName: state.user.lastName || '',
@@ -2150,7 +2150,11 @@ export const repo = {
          -------------------------------------------------------------------- */
       case 'AUTH_SUBMIT': {
         const mode = payload.mode || _state.ui.authMode || 'signin';
-        const form = { ..._state.ui.authForm, ...payload };
+        const baseForm = { ..._state.ui.authForm };
+        if (mode === 'create' && payload.email === undefined && baseForm.email === 'francis@cnu.edu.ph') {
+          baseForm.email = '';
+        }
+        const form = { ...baseForm, ...payload };
         const validation = validateAuthForm(form, mode);
         if (!validation.valid) {
           return { ok: false, errors: validation.errors };
@@ -2182,11 +2186,15 @@ export const repo = {
           const lastName = String(form.lastName || '').trim();
           const fullName = lastName ? `${firstName} ${lastName}` : firstName;
           const initials = ((firstName[0] || 'U') + (lastName[0] || firstName[1] || '')).toUpperCase();
+          const explicitEmail = String(payload.email !== undefined ? payload.email : form.email || '')
+            .trim()
+            .toLowerCase();
+          const email = explicitEmail || `${cleanUsername}@cnu.edu.ph`;
 
           const newAccount = {
             id: cleanUsername,
             username: cleanUsername,
-            email: form.email || `${cleanUsername}@cnu.edu.ph`,
+            email,
             password: form.password,
             firstName,
             lastName,
@@ -3049,8 +3057,8 @@ export const repo = {
           url: fullUrl,
           audience: cfg.audience || 'free_busy',
           mode: cfg.audience || 'free_busy',
-          hoursStart: typeof cfg.hoursStart === 'number' ? cfg.hoursStart : (parseTimeInputToMinutes(cfg.hoursStart || '09:00') || 540),
-          hoursEnd: typeof cfg.hoursEnd === 'number' ? cfg.hoursEnd : (parseTimeInputToMinutes(cfg.hoursEnd || '17:00') || 1020),
+          hoursStart: typeof validation.hoursStart === 'number' ? validation.hoursStart : 540,
+          hoursEnd: typeof validation.hoursEnd === 'number' ? validation.hoursEnd : 1020,
           createdAt: currentNow.epochMs,
           expiresAt,
           expiryDays,
@@ -3066,6 +3074,7 @@ export const repo = {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+              token,
               ownerId: _state.user.id,
               audience: newLink.audience,
               hoursStart: newLink.hoursStart,

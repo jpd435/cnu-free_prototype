@@ -546,13 +546,29 @@ function bindAppEvents(phoneFrame) {
         break;
       }
 
+      case 'select-overlap-window': {
+        const dayIndexAttr = actionEl.getAttribute('data-day-index');
+        const dayIndex = dayIndexAttr !== null ? Number(dayIndexAttr) : undefined;
+        const start = Number(actionEl.getAttribute('data-window-start'));
+        const end = Number(actionEl.getAttribute('data-window-end'));
+        if (!Number.isNaN(start) && !Number.isNaN(end)) {
+          haptics.light();
+          repo.dispatch('SELECT_OVERLAP_WINDOW', { dayIndex, start, end });
+          renderCurrentScreen();
+        }
+        break;
+      }
+
       case 'suggest-overlap-window': {
         const ovData = selectOverlapViewData(state);
-        const bw = ovData.overlapResult.bestWindow;
-        if (bw) {
+        const targetWindow =
+          ovData.selectedWindow ||
+          ovData.overlapResult.selectedWindow ||
+          ovData.overlapResult.bestWindow;
+        if (targetWindow) {
           const res = repo.dispatch('CREATE_PROPOSAL', {
-            windowStart: bw.start,
-            windowEnd: bw.end,
+            windowStart: targetWindow.start,
+            windowEnd: targetWindow.end,
             participantIds: ovData.overlapResult.activeParticipants.map((p) => p.id),
             dayIndex: ovData.dayIndex
           });
@@ -1233,7 +1249,13 @@ function bindAppEvents(phoneFrame) {
 
       case 'copy-share-link': {
         const linkId = actionEl.getAttribute('data-link-id') || state.ui.activeShareLinkId || 'francis_8472';
-        const ok = await copyToClipboard(`https://cnufree.com/s/${linkId}`);
+        const link = (state.shareLinks || []).find((l) => l.id === linkId || l.token === linkId);
+        const origin =
+          typeof window !== 'undefined' && window.location?.origin
+            ? window.location.origin
+            : 'https://cnufree.com';
+        const shareUrl = link?.url || `${origin}/s/${link?.token || linkId}`;
+        const ok = await copyToClipboard(shareUrl);
         if (ok) {
           haptics.success();
           showToast('Link copied');
