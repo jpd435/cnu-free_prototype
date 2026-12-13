@@ -140,17 +140,55 @@ function normalizeEntryForStorage(entry, userId, fallbackIdx = 0) {
 /* --------------------------------------------------------------------------
    PostgreSQL Adapter
    -------------------------------------------------------------------------- */
+export function normalizePostgresConnectionConfig(databaseUrl = '') {
+  const raw = String(databaseUrl || '').trim();
+  if (!raw) {
+    return { connectionString: '', ssl: false };
+  }
+
+  let sslMode = '';
+  let normalizedUrl = raw;
+
+  try {
+    const parsed = new URL(raw);
+    sslMode = String(parsed.searchParams.get('sslmode') || '').trim().toLowerCase();
+    // Strip sslmode=require/prefer/verify-ca so pg-connection-string v2.7+ does not
+    // override explicit ssl: { rejectUnauthorized: false } on Supabase Supavisor (6543).
+    if (sslMode === 'require' || sslMode === 'prefer' || sslMode === 'verify-ca') {
+      parsed.searchParams.delete('sslmode');
+      normalizedUrl = parsed.toString();
+    }
+  } catch (_e) {
+    if (/sslmode=disable/i.test(raw)) sslMode = 'disable';
+    else if (/sslmode=verify-full/i.test(raw)) sslMode = 'verify-full';
+  }
+
+  if (sslMode === 'disable') {
+    return { connectionString: normalizedUrl, ssl: false };
+  }
+  if (sslMode === 'verify-full') {
+    return { connectionString: normalizedUrl, ssl: { rejectUnauthorized: true } };
+  }
+  return { connectionString: normalizedUrl, ssl: { rejectUnauthorized: false } };
+}
+
 export function createPostgresAdapter({ databaseUrl = '', pool: providedPool = null } = {}) {
-  const useSsl = !/sslmode=disable/i.test(databaseUrl);
+  const { connectionString, ssl } = normalizePostgresConnectionConfig(databaseUrl);
   const pool =
     providedPool ||
     new Pool({
-      connectionString: databaseUrl,
-      ssl: useSsl ? { rejectUnauthorized: false } : false,
+      connectionString,
+      ssl,
       max: 5,
       idleTimeoutMillis: 15000,
       connectionTimeoutMillis: 10000
     });
+
+  if (!providedPool && typeof pool.on === 'function') {
+    pool.on('error', (err) => {
+      console.error('[db] Idle Postgres client error:', err?.message || err);
+    });
+  }
 
   let _initPromise = null;
 

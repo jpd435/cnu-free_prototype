@@ -128,3 +128,24 @@ Use these shorthand tags in any prompt to trigger the corresponding mode immedia
 - **`[UI-ONLY]`** — Modify layout/styles/responsiveness only in target UI files; preserve all props, state, API calls, schemas, and design tokens; verify to 0 errors and stop before commit.
 - **`[STATUS]`** — Output an editable Status Brief (*Active Project & Scope*, *Goal & Deadline*, *Verified Current State*, *Completed Work*, *Locked Decisions*, *Active Guardrails*, *Open Loops/Risks*, *Best Immediate Next Step*) and ask me to confirm or revise.
 - **`[HANDOFF]`** — Output an End-of-Project Retrospective & Handoff (*What Was Built*, *Key Changes & Decisions*, *Verification Record*, *Remaining Risks*, *Lessons Learned*, *Durable Habits to Keep*).
+
+---
+
+## 7. Deployment Roadmap (Phases 1–4)
+
+Target: Live deployment on **Vercel + Supabase Postgres** with **Gemini Vision OCR** and **Google Sign-In** before **December 25, 2026**.
+
+1. **Phase 1 — Repo, Security & Vercel Pre-Deploy Lock (`Completed`):**
+   - Postgres/JSON dual adapter (`db/client.js`, `db/schema.sql`, `db/init.js`) with auto cold-start `ensureSchema()` / idempotent `seedDatabaseIfEmpty()` and Supabase Supavisor (`6543`) SSL normalization + idle pool error listener.
+   - Vercel catch-all API routing (`/api/(.*)` -> `/api/[...route]?route=$1`), `60s` `maxDuration`, `includeFiles: "db/schema.sql"` (`vercel.json`, `api/[...route].js`), and root-relative Vite `base: '/'` (`vite.config.js`, `index.html`) so cross-device `/s/:token` links load `/assets/*` cleanly.
+   - Salted `crypto.scryptSync` passwords (with transparent legacy SHA-256 upgrade), persistent `sessions` table, Bearer token ownership enforcement (`401`/`403`) on mutating routes (`server.js`, `src/store.js`), and hardened `.gitignore` secret patterns.
+2. **Phase 2 — Supabase Cloud Postgres Setup (`Next — Manual Dashboard Steps`):**
+   - Create free `cnu-free` Supabase project in **Southeast Asia (Singapore)** (`ap-southeast-1`).
+   - Run `db/schema.sql` once in the Supabase SQL Editor (also idempotently verified on serverless cold start via `ensureReady()`).
+   - Copy the **Transaction Pooler (port `6543`)** `DATABASE_URL` URI (never paste credentials into chat or commit to Git).
+3. **Phase 3 — External API Keys (`Manual Dashboard Steps`):**
+   - Generate `GEMINI_API_KEY` in Google AI Studio (default model `GEMINI_MODEL=gemini-2.5-flash`).
+   - Create a Google Cloud Console OAuth 2.0 Web Client ID for `GOOGLE_CLIENT_ID` and `VITE_GOOGLE_CLIENT_ID`; add `http://localhost:5173` for local dev and add the live `https://<project>.vercel.app` origin to Authorized JavaScript Origins once deployed.
+4. **Phase 4 — Vercel Deployment & Live Smoke Test (`Manual + Private Staging QA`):**
+   - Import `jpd435/cnu-free_prototype` into Vercel and configure `DATABASE_URL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GOOGLE_CLIENT_ID`, and `VITE_GOOGLE_CLIENT_ID` (all documented in `.env.example`).
+   - Deploy and run a manual smoke test verifying: `GET /api/health` returns `{ ok: true, storage: "postgres" }`, Google Sign-In works after adding the live origin, Gemini Vision timetable OCR succeeds (note: Vercel enforces a **4.5 MB** edge request-body limit, so test with standard screenshots `< ~3 MB` raw; add client-side canvas downscaling later if large raw camera photos are needed), cross-device `/s/:token` share links render cleanly, and schedule edits/account deletions persist across reloads with Bearer auth.

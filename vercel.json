@@ -4,13 +4,14 @@
   "outputDirectory": "dist",
   "functions": {
     "api/[...route].js": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "db/schema.sql"
     }
   },
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/[...route]"
+      "destination": "/api/[...route]?route=$1"
     },
     {
       "source": "/s/(.*)",

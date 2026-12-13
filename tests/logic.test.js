@@ -33,7 +33,7 @@ import { validateClassEntry, validateUsername, validateAuthForm, validateGroupNa
 import { repo, selectFriendsAvailability, generateSecureToken, STORAGE_KEY } from '../src/store.js';
 import { storageBridge } from '../src/native.js';
 import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase } from '../server.js';
-import { createDatabaseClient } from '../db/client.js';
+import { createDatabaseClient, normalizePostgresConnectionConfig } from '../db/client.js';
 import { buildSeedRecords, seedDatabaseIfEmpty, hashPassword, hashLegacySha256, verifyPassword } from '../db/init.js';
 import vercelApiHandler from '../api/[...route].js';
 import { isPublicShareRoute, reconcileLaunchRoute } from '../src/main.js';
@@ -2217,6 +2217,73 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         expect(repo.getState().session.apiToken).toBeNull();
       } finally {
         globalThis.fetch = origFetch;
+      }
+    });
+
+    it('Pre-Deploy Cloud Config — Vercel catch-all rewrite & schema bundle, Supabase pooler SSL normalization, root-relative /s/ assets, and .env.example keys', async () => {
+      // 1. vercel.json bundles db/schema.sql and passes ?route=$1 on /api/(.*) rewrite
+      const vercelCfg = JSON.parse(
+        fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8')
+      );
+      expect(vercelCfg.functions?.['api/[...route].js']?.maxDuration).toBe(60);
+      expect(vercelCfg.functions?.['api/[...route].js']?.includeFiles).toBe('db/schema.sql');
+      const apiRewrite = (vercelCfg.rewrites || []).find((r) => r.source === '/api/(.*)');
+      expect(apiRewrite?.destination).toBe('/api/[...route]?route=$1');
+
+      // 2. api/[...route].js normalizes multi-segment ?route=schedules/francis and req.query.route fallback
+      resetDatabase();
+      const { req: multiReq, res: multiRes } = createMockReqRes({
+        method: 'GET',
+        url: '/api/[...route]?route=schedules/francis'
+      });
+      await vercelApiHandler(multiReq, multiRes);
+      expect(multiRes.getStatus()).toBe(200);
+      expect(multiRes.getBody().entries).toHaveLength(17);
+
+      const { req: queryReq, res: queryRes } = createMockReqRes({
+        method: 'GET',
+        url: '/api/[...route]'
+      });
+      queryReq.query = { route: ['schedules', 'gian'] };
+      await vercelApiHandler(queryReq, queryRes);
+      expect(queryRes.getStatus()).toBe(200);
+      expect(queryRes.getBody().entries).toHaveLength(23);
+
+      // 3. Supabase Transaction Pooler (6543) SSL normalization
+      const supaPooler = normalizePostgresConnectionConfig(
+        'postgresql://postgres.ref:pw@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres?pgbouncer=true&sslmode=require'
+      );
+      expect(supaPooler.connectionString).not.toContain('sslmode=require');
+      expect(supaPooler.connectionString).toContain('pgbouncer=true');
+      expect(supaPooler.ssl).toEqual({ rejectUnauthorized: false });
+
+      const disabledSsl = normalizePostgresConnectionConfig(
+        'postgresql://postgres:pw@localhost:5432/cnufree?sslmode=disable'
+      );
+      expect(disabledSsl.ssl).toBe(false);
+
+      const verifyFullSsl = normalizePostgresConnectionConfig(
+        'postgresql://postgres:pw@db.example.com:5432/cnufree?sslmode=verify-full'
+      );
+      expect(verifyFullSsl.ssl).toEqual({ rejectUnauthorized: true });
+
+      // 4. Root-relative Vite base '/' and /icon.svg prevent broken /s/:token asset paths
+      const viteCfgSrc = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.js'), 'utf8');
+      expect(viteCfgSrc).toContain("base: '/'");
+      const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+      expect(indexHtml).toContain('href="/icon.svg"');
+
+      // 5. .env.example documents all required Vercel deployment environment keys
+      const envExample = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf8');
+      for (const key of [
+        'PORT',
+        'DATABASE_URL',
+        'GEMINI_API_KEY',
+        'GEMINI_MODEL',
+        'GOOGLE_CLIENT_ID',
+        'VITE_GOOGLE_CLIENT_ID'
+      ]) {
+        expect(envExample).toMatch(new RegExp(`^${key}=`, 'm'));
       }
     });
   });
