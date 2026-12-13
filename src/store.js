@@ -89,6 +89,24 @@ export function generateSecureToken() {
   return Array.from({ length: 4 }, () => Math.random().toString(36).slice(2)).join('').slice(0, 32);
 }
 
+// Non-persisted, in-memory credential verifier map for offline/demo sign-in checks.
+// Never stored in _state.accounts, localStorage, or Capacitor Preferences.
+const _inMemoryCredentialVerifiers = new Map();
+
+function computeLocalVerifier(secret) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const str = String(secret || '');
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+const DEFAULT_DEMO_VERIFIER = computeLocalVerifier('password123');
+
 let _state = loadInitialStateSync();
 const _listeners = new Set();
 const _scheduleChangeListeners = new Set();
@@ -107,6 +125,52 @@ registerScheduleBoundaryProvider(() => {
 
 function cloneState(obj) {
   return JSON.parse(JSON.stringify(obj));
+}
+
+function sanitizeAccountRecord(account) {
+  if (!account || typeof account !== 'object') return account;
+  const { password: _removedPassword, passwordHash: _removedHash, ...safe } = account;
+  return safe;
+}
+
+function sanitizeStateForStorage(state) {
+  const sanitizedAccounts = {};
+  for (const [accId, acc] of Object.entries(state.accounts || {})) {
+    sanitizedAccounts[accId] = sanitizeAccountRecord(acc);
+  }
+  const sanitizedUser = sanitizeAccountRecord(state.user);
+  const sanitizedUi = state.ui
+    ? {
+        ...state.ui,
+        authForm: state.ui.authForm
+          ? { ...state.ui.authForm, password: '' }
+          : state.ui.authForm
+      }
+    : state.ui;
+  return {
+    ...state,
+    user: sanitizedUser,
+    accounts: sanitizedAccounts,
+    ui: sanitizedUi
+  };
+}
+
+function syncScheduleToServer(userId, entries = []) {
+  if (!userId || typeof fetch !== 'function') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  try {
+    Promise.resolve(
+      fetch(`/api/schedules/${encodeURIComponent(userId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entries: Array.isArray(entries) ? entries : [] })
+      })
+    ).catch(() => {
+      // Offline / unauthenticated fallback: localStorage + Preferences retain latest state
+    });
+  } catch (_e) {
+    // ignore fetch errors in offline or non-origin test environments
+  }
 }
 
 function ensureScheduleRevs(state) {
@@ -131,15 +195,26 @@ function ensureScheduleRevs(state) {
   if (typeof state.proposalsRev !== 'number') {
     state.proposalsRev = 1;
   }
+  if (state.user) {
+    state.user = sanitizeAccountRecord(state.user);
+  }
   if (!state.accounts || typeof state.accounts !== 'object') {
     state.accounts = {};
   }
+  for (const [accId, acc] of Object.entries(state.accounts)) {
+    if (acc && typeof acc === 'object') {
+      if (typeof acc.password === 'string' && acc.password && !_inMemoryCredentialVerifiers.has(accId)) {
+        _inMemoryCredentialVerifiers.set(accId, computeLocalVerifier(acc.password));
+      }
+      state.accounts[accId] = sanitizeAccountRecord(acc);
+    }
+  }
   if (state.user && !state.accounts[state.user.id || 'francis']) {
-    state.accounts[state.user.id || 'francis'] = {
-      id: state.user.id || 'francis',
-      username: state.user.username || 'francis',
-      email: state.user.email || `${state.user.username || state.user.id || 'francis'}@cnu.edu.ph`,
-      password: 'password123',
+    const uid = state.user.id || 'francis';
+    state.accounts[uid] = {
+      id: uid,
+      username: state.user.username || uid,
+      email: state.user.email || `${state.user.username || uid}@cnu.edu.ph`,
       firstName: state.user.firstName || 'Francis',
       lastName: state.user.lastName || '',
       name: state.user.name || 'Francis',
@@ -147,6 +222,9 @@ function ensureScheduleRevs(state) {
       privacyConfig: state.user.privacyConfig,
       entries: [...(state.user.entries || [])]
     };
+    if (state.user.authProvider !== 'google' && !_inMemoryCredentialVerifiers.has(uid)) {
+      _inMemoryCredentialVerifiers.set(uid, DEFAULT_DEMO_VERIFIER);
+    }
   }
   for (const f of state.friends || []) {
     if (!state.accounts[f.id]) {
@@ -154,13 +232,15 @@ function ensureScheduleRevs(state) {
         id: f.id,
         username: f.username || f.id,
         email: `${f.id}@cnu.edu.ph`,
-        password: 'password123',
         firstName: f.firstName,
         lastName: f.lastName || '',
         name: f.name,
         avatarClass: f.avatarClass,
         entries: [...(f.entries || [])]
       };
+      if (!_inMemoryCredentialVerifiers.has(f.id)) {
+        _inMemoryCredentialVerifiers.set(f.id, DEFAULT_DEMO_VERIFIER);
+      }
     }
   }
   return state;
@@ -187,9 +267,10 @@ function persistStateBeforeEmit(state) {
     return { ok: false, error: 'Could not save schedule changes. Rolled back.' };
   }
   try {
-    // Stamp timestamp to resolve storage races (P1 Fix #6)
+    // Stamp timestamp to resolve storage races (P1 Fix #6) and strip secrets before persisting
     state._savedAt = Date.now();
-    const serialized = JSON.stringify(state);
+    const safeToPersist = sanitizeStateForStorage(state);
+    const serialized = JSON.stringify(safeToPersist);
     const syncOk = storageBridge.setSync(STORAGE_KEY, serialized);
     if (!syncOk) {
       return { ok: false, error: 'Could not save schedule changes. Rolled back.' };
@@ -428,6 +509,7 @@ function executeScheduleMutation({
   ownerId = 'francis',
   recordUndo = false,
   checkConflictToast = true,
+  syncToServer = false,
   mutate
 }) {
   const preWriteSnapshot = cloneState(_state);
@@ -438,11 +520,21 @@ function executeScheduleMutation({
     return mutationOutcome || { ok: false };
   }
 
-  const normalizedOwnerId = ownerId === _state.user?.id ? 'francis' : ownerId;
+  const resolvedTarget = getOwnerTarget(_state, ownerId);
+  const actualUserId = resolvedTarget.isUser ? _state.user?.id || ownerId : ownerId;
+  const normalizedOwnerId = resolvedTarget.isUser ? 'francis' : ownerId;
   const entryIds = Array.isArray(mutationOutcome.entryIds) ? mutationOutcome.entryIds : [];
   const changedDays = Array.from(new Set(mutationOutcome.changedDays || []))
     .filter((d) => typeof d === 'number' && d >= 0 && d <= 6)
     .sort((a, b) => a - b);
+
+  // Keep isolated account cache in sync with current user's entries
+  if (resolvedTarget.isUser && actualUserId && _state.accounts?.[actualUserId]) {
+    _state.accounts[actualUserId] = sanitizeAccountRecord({
+      ..._state.accounts[actualUserId],
+      entries: cloneState(_state.user?.entries || [])
+    });
+  }
 
   // Evaluate proposal conflicts
   const conflictCheck = evaluateProposalConflicts(_state, {
@@ -473,9 +565,15 @@ function executeScheduleMutation({
     };
   }
 
+  if (syncToServer && resolvedTarget.person) {
+    syncScheduleToServer(actualUserId, resolvedTarget.person.entries || []);
+  }
+
   if (recordUndo) {
     pushUndoSnapshot(actionName, preWriteSnapshot, {
       ownerId: normalizedOwnerId,
+      actualUserId,
+      syncToServer,
       entryIds,
       changedDays
     });
@@ -515,7 +613,7 @@ function executeScheduleMutation({
  * 1. addEntry — Single write path to add a schedule entry
  */
 export function addEntry(payload = {}) {
-  const ownerId = payload.ownerId || 'francis';
+  const ownerId = payload.ownerId || _state.user?.id || 'francis';
   const { person, isUser } = getOwnerTarget(_state, ownerId);
   if (!person) return { ok: false, errors: { title: 'Person not found' } };
 
@@ -561,6 +659,7 @@ export function addEntry(payload = {}) {
     ownerId,
     recordUndo: true,
     checkConflictToast: true,
+    syncToServer: true,
     mutate: (draftState) => {
       const target = getOwnerTarget(draftState, ownerId).person;
       const createdIds = [];
@@ -612,7 +711,7 @@ export function addEntry(payload = {}) {
  *    Recomputes both the old and the new days (Addendum C §6).
  */
 export function updateEntry(payload = {}) {
-  const ownerId = payload.ownerId || 'francis';
+  const ownerId = payload.ownerId || _state.user?.id || 'francis';
   const { person, isUser } = getOwnerTarget(_state, ownerId);
   if (!person) return { ok: false, errors: { title: 'Person not found' } };
 
@@ -665,6 +764,7 @@ export function updateEntry(payload = {}) {
     ownerId,
     recordUndo: true,
     checkConflictToast: true,
+    syncToServer: true,
     mutate: (draftState) => {
       const target = getOwnerTarget(draftState, ownerId).person;
       const targetEntry = (target.entries || []).find((e) => e.id === entryId);
@@ -705,7 +805,7 @@ export function updateEntry(payload = {}) {
  * 3. deleteEntry — Single write path to delete a schedule entry (with Undo support)
  */
 export function deleteEntry(payload = {}) {
-  const ownerId = payload.ownerId || 'francis';
+  const ownerId = payload.ownerId || _state.user?.id || 'francis';
   const { person, isUser } = getOwnerTarget(_state, ownerId);
   if (!person) return { ok: false, error: 'Person not found' };
 
@@ -722,6 +822,7 @@ export function deleteEntry(payload = {}) {
     ownerId,
     recordUndo: true,
     checkConflictToast: false,
+    syncToServer: true,
     mutate: (draftState) => {
       const target = getOwnerTarget(draftState, ownerId).person;
       target.entries = (target.entries || []).filter((e) => e.id !== entryId);
@@ -805,6 +906,7 @@ export function importEntries(payload = {}) {
     ownerId,
     recordUndo: true,
     checkConflictToast: true,
+    syncToServer: true,
     mutate: (draftState) => {
       const expandedEntries = [];
       const entryIds = [];
@@ -1972,6 +2074,14 @@ export const repo = {
       return { ok: false, rolledBack: true, error: errorToast, toast: errorToast };
     }
 
+    if (last.scheduleMeta?.syncToServer) {
+      const targetUserId = last.scheduleMeta.actualUserId || _state.user?.id || 'francis';
+      const target = getOwnerTarget(_state, targetUserId);
+      if (target.person) {
+        syncScheduleToServer(targetUserId, target.person.entries || []);
+      }
+    }
+
     if (changeEvent) {
       invalidateSelectorsForChange(changeEvent);
     } else {
@@ -2080,6 +2190,7 @@ export const repo = {
          -------------------------------------------------------------------- */
       case 'RESET_SEED':
       case 'LOAD_SAMPLE_DATA': {
+        _inMemoryCredentialVerifiers.clear();
         _state = ensureScheduleRevs(createSeedState());
         _forcePersistFailure = false;
         _selectorCache.clear();
@@ -2168,19 +2279,12 @@ export const repo = {
           _state.accounts = {};
         }
 
-        // Save current user to accounts store before switching
+        // Save current user to accounts store before switching (non-secret profile metadata only)
         if (_state.user && _state.user.id) {
-          const existingAcc = _state.accounts[_state.user.id];
-          const savedCurrent = {
+          _state.accounts[_state.user.id] = sanitizeAccountRecord({
             ..._state.user,
             entries: [...(_state.user.entries || [])]
-          };
-          if (existingAcc?.password) {
-            savedCurrent.password = existingAcc.password;
-          } else if (_state.user.authProvider !== 'google') {
-            savedCurrent.password = 'password123';
-          }
-          _state.accounts[_state.user.id] = savedCurrent;
+          });
         }
 
         if (mode === 'create') {
@@ -2196,11 +2300,13 @@ export const repo = {
             .toLowerCase();
           const email = explicitEmail || `${cleanUsername}@cnu.edu.ph`;
 
+          _inMemoryCredentialVerifiers.set(cleanUsername, computeLocalVerifier(form.password));
+
           const newAccount = {
             id: cleanUsername,
             username: cleanUsername,
             email,
-            password: form.password,
+            authProvider: 'password',
             firstName,
             lastName,
             name: fullName,
@@ -2213,8 +2319,8 @@ export const repo = {
             privacyConfig: cloneState(_state.privacy || {})
           };
 
-          _state.accounts[cleanUsername] = newAccount;
-          _state.user = cloneState(newAccount);
+          _state.accounts[cleanUsername] = sanitizeAccountRecord(newAccount);
+          _state.user = cloneState(sanitizeAccountRecord(newAccount));
           _state.scheduleRev = (_state.scheduleRev || 1) + 1;
           _state.ownerScheduleRev[cleanUsername] = 1;
           invalidateSelectorsForChange({ ownerId: cleanUsername });
@@ -2255,7 +2361,7 @@ export const repo = {
                 id: matchedFriend.id,
                 username: matchedFriend.username || matchedFriend.id,
                 email: `${matchedFriend.id}@cnu.edu.ph`,
-                password: 'password123',
+                authProvider: 'password',
                 firstName: matchedFriend.firstName,
                 lastName: matchedFriend.lastName || '',
                 name: matchedFriend.name,
@@ -2267,7 +2373,10 @@ export const repo = {
                 entries: [...(matchedFriend.entries || [])],
                 privacyConfig: cloneState(_state.privacy || {})
               };
-              _state.accounts[matchedFriend.id] = account;
+              _state.accounts[matchedFriend.id] = sanitizeAccountRecord(account);
+              if (!_inMemoryCredentialVerifiers.has(matchedFriend.id)) {
+                _inMemoryCredentialVerifiers.set(matchedFriend.id, DEFAULT_DEMO_VERIFIER);
+              }
             }
           }
 
@@ -2278,15 +2387,15 @@ export const repo = {
             };
           }
 
-          // Verify password
-          if (account.authProvider === 'google' && !account.password) {
+          // Verify password against non-persisted in-memory verifier
+          if (account.authProvider === 'google' && !_inMemoryCredentialVerifiers.has(cleanUsername)) {
             return {
               ok: false,
               errors: { password: 'This account uses Continue with Google.' }
             };
           }
-          const expectedPassword = account.password || 'password123';
-          if (form.password !== expectedPassword) {
+          const expectedVerifier = _inMemoryCredentialVerifiers.get(cleanUsername) || DEFAULT_DEMO_VERIFIER;
+          if (computeLocalVerifier(form.password) !== expectedVerifier) {
             return {
               ok: false,
               errors: { password: 'Incorrect password' }
@@ -2294,7 +2403,7 @@ export const repo = {
           }
 
           // Isolated user profile switch - does not mutate Francis or other accounts!
-          _state.user = cloneState(account);
+          _state.user = cloneState(sanitizeAccountRecord(account));
           _state.scheduleRev = (_state.scheduleRev || 1) + 1;
           _state.ownerScheduleRev[account.id] = (_state.ownerScheduleRev[account.id] || 1) + 1;
           invalidateSelectorsForChange({ ownerId: account.id });
@@ -2344,19 +2453,12 @@ export const repo = {
           _state.accounts = {};
         }
 
-        // Preserve current user record before switching accounts
+        // Preserve current user record before switching accounts (non-secret metadata only)
         if (_state.user && _state.user.id && _state.user.id !== userId) {
-          const existingCurrent = _state.accounts[_state.user.id];
-          const savedCurrent = {
+          _state.accounts[_state.user.id] = sanitizeAccountRecord({
             ..._state.user,
             entries: [...(_state.user.entries || [])]
-          };
-          if (existingCurrent?.password) {
-            savedCurrent.password = existingCurrent.password;
-          } else if (_state.user.authProvider !== 'google') {
-            savedCurrent.password = 'password123';
-          }
-          _state.accounts[_state.user.id] = savedCurrent;
+          });
         }
 
         const existingTarget = _state.accounts[userId];
@@ -2442,6 +2544,9 @@ export const repo = {
 
       case 'DELETE_ACCOUNT': {
         const userIdToDelete = _state.user?.id;
+        if (userIdToDelete) {
+          _inMemoryCredentialVerifiers.delete(userIdToDelete);
+        }
         if (userIdToDelete && _state.accounts) {
           delete _state.accounts[userIdToDelete];
         }

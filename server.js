@@ -1,11 +1,12 @@
 /* ==========================================================================
    CNU FREE V2 — BACKEND API & STATIC SERVER (server.js)
-   P0 Fix #1, #2, #3, #4, #7:
-   - Full REST API for Accounts, Isolated Schedules, Share Links, and Public Sharing
-   - Cryptographically secure 128-bit unguessable tokens
-   - Server-enforced expiration and revocation
-   - Durable file-backed transactional database (data/db.json)
-   - Static asset serving for dist/ with SPA route fallbacks
+   Dual-mode: Local Node HTTP Server (npm start) + Vercel Serverless Function
+   - Persistent PostgreSQL storage via db/client.js when DATABASE_URL is set,
+     with local data/db.json fallback when DATABASE_URL is unset
+   - Full REST API for Accounts, Google Sign-In, Schedules, Share Links, and
+     Gemini Vision Timetable OCR
+   - Cryptographically secure 128-bit unguessable tokens & server-enforced ACLs
+   - Static asset serving for dist/ with SPA route fallbacks (local mode)
    ========================================================================== */
 
 import http from 'node:http';
@@ -13,8 +14,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createSeedState, avatarClassFromName } from './src/seed.js';
+import { avatarClassFromName } from './src/seed.js';
 import { parseScheduleTitle } from './src/time.js';
+import { hashPassword } from './db/init.js';
+import { getDbClient } from './db/client.js';
+
+export { hashPassword };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,8 +27,6 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const DIST_DIR = path.join(__dirname, 'dist');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const DATA_DIR = path.join(__dirname, 'data');
-const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -38,103 +41,42 @@ const MIME_TYPES = {
 };
 
 /* --------------------------------------------------------------------------
-   Database Layer (File-backed JSON Store with atomic writes)
+   Backwards-Compatible Local DB Helpers (for existing test suite & local CLI)
    -------------------------------------------------------------------------- */
-let _db = null;
-
-export function hashPassword(password) {
-  return crypto.createHash('sha256').update(String(password || '')).digest('hex');
-}
-
 export function initDatabase() {
-  if (_db) return _db;
-
-  if (fs.existsSync(DB_FILE)) {
-    try {
-      const raw = fs.readFileSync(DB_FILE, 'utf8');
-      _db = JSON.parse(raw);
-      if (_db && typeof _db === 'object' && _db.users) {
-        return _db;
-      }
-    } catch (_e) {
-      // fallback to initial seed
-    }
+  const client = getDbClient();
+  if (typeof client.initDatabase === 'function') {
+    return client.initDatabase();
   }
-
-  const seed = createSeedState();
-  const defaultPasswordHash = hashPassword('password123');
-
-  const users = {};
-  users[seed.user.id] = {
-    id: seed.user.id,
-    username: seed.user.username,
-    email: seed.user.email,
-    passwordHash: defaultPasswordHash,
-    firstName: seed.user.firstName,
-    lastName: seed.user.lastName,
-    name: seed.user.name,
-    avatarClass: seed.user.avatarClass,
-    entries: [...seed.user.entries]
-  };
-
-  for (const f of seed.friends || []) {
-    users[f.id] = {
-      id: f.id,
-      username: f.username || f.id,
-      email: `${f.id}@cnu.edu.ph`,
-      passwordHash: defaultPasswordHash,
-      firstName: f.firstName,
-      lastName: f.lastName || '',
-      name: f.name,
-      avatarClass: f.avatarClass,
-      entries: [...(f.entries || [])]
-    };
-  }
-
-  _db = {
-    users,
-    shareLinks: {},
-    groups: [...(seed.groups || [])],
-    createdAt: Date.now()
-  };
-
-  saveDatabase(_db);
-  return _db;
+  return client.ensureReady();
 }
 
-export function saveDatabase(db = _db) {
-  if (!db) return;
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    const serialized = JSON.stringify(db, null, 2);
-    // Write atomically via temporary file
-    const tmp = `${DB_FILE}.tmp.${Date.now()}`;
-    fs.writeFileSync(tmp, serialized, 'utf8');
-    fs.renameSync(tmp, DB_FILE);
-  } catch (_e) {
-    // ignore
+export function saveDatabase(db) {
+  const client = getDbClient();
+  if (typeof client.saveDatabase === 'function') {
+    return client.saveDatabase(db);
   }
+  return undefined;
 }
 
 export function getDatabase() {
-  if (!_db) initDatabase();
-  return _db;
+  const client = getDbClient();
+  if (typeof client.getDatabase === 'function') {
+    return client.getDatabase();
+  }
+  return null;
 }
 
 export function resetDatabase() {
-  _db = null;
-  if (fs.existsSync(DB_FILE)) {
-    try {
-      fs.unlinkSync(DB_FILE);
-    } catch (_e) {}
+  const client = getDbClient();
+  if (typeof client.resetDatabase === 'function') {
+    return client.resetDatabase();
   }
-  return initDatabase();
+  return null;
 }
 
 /* --------------------------------------------------------------------------
-   API Handlers
+   API Helpers & Constants
    -------------------------------------------------------------------------- */
 function sendJson(res, statusCode, data) {
   res.writeHead(statusCode, {
@@ -185,6 +127,31 @@ const GEMINI_OCR_RESPONSE_SCHEMA = {
 };
 
 function parseJsonBody(req, maxBytes = DEFAULT_MAX_BODY_BYTES) {
+  // Handle pre-parsed bodies in serverless runtimes (e.g., Vercel Node functions)
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+      const serialized = JSON.stringify(req.body);
+      if (Buffer.byteLength(serialized, 'utf8') > maxBytes) {
+        const err = new Error('Payload too large');
+        err.statusCode = 413;
+        return Promise.reject(err);
+      }
+      return Promise.resolve(req.body);
+    }
+    const rawStr = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body);
+    if (Buffer.byteLength(rawStr, 'utf8') > maxBytes) {
+      const err = new Error('Payload too large');
+      err.statusCode = 413;
+      return Promise.reject(err);
+    }
+    try {
+      return Promise.resolve(rawStr ? JSON.parse(rawStr) : {});
+    } catch (err) {
+      err.statusCode = 400;
+      return Promise.reject(err);
+    }
+  }
+
   return new Promise((resolve, reject) => {
     let body = '';
     let byteLen = 0;
@@ -282,11 +249,20 @@ function normalizeGeminiOcrClasses(rawList) {
   return normalized;
 }
 
+function stripPasswordHash(user) {
+  if (!user) return null;
+  const { passwordHash: _ignored, ...safeUser } = user;
+  return safeUser;
+}
+
+/* --------------------------------------------------------------------------
+   API Route Dispatcher
+   -------------------------------------------------------------------------- */
 export async function handleApiRequest(req, res) {
-  const db = getDatabase();
-  const url = new URL(req.url, 'http://localhost');
+  const db = getDbClient();
+  const url = new URL(req.url || '/', 'http://localhost');
   const pathname = url.pathname;
-  const method = req.method;
+  const method = req.method || 'GET';
 
   if (method === 'OPTIONS') {
     res.writeHead(204, {
@@ -296,6 +272,12 @@ export async function handleApiRequest(req, res) {
     });
     res.end();
     return true;
+  }
+
+  // 0. GET /api/health
+  if (method === 'GET' && pathname === '/api/health') {
+    await db.ensureReady();
+    return sendJson(res, 200, { ok: true, storage: db.mode });
   }
 
   // 1. POST /api/auth/register
@@ -317,28 +299,26 @@ export async function handleApiRequest(req, res) {
       return sendJson(res, 400, { ok: false, error: 'First name is required' });
     }
 
-    if (db.users[username]) {
+    const existing = await db.getUserById(username);
+    if (existing) {
       return sendJson(res, 409, { ok: false, error: 'Username is already taken' });
     }
 
-    const newUser = {
+    const newUser = await db.createUser({
       id: username,
       username,
       email,
       passwordHash: hashPassword(password),
+      googleSub: null,
       firstName,
       lastName,
       name: lastName ? `${firstName} ${lastName}` : firstName,
       avatarClass: 'av-ink',
       entries: []
-    };
-
-    db.users[username] = newUser;
-    saveDatabase(db);
+    });
 
     const token = crypto.randomBytes(24).toString('hex');
-    const { passwordHash: _, ...safeUser } = newUser;
-    return sendJson(res, 201, { ok: true, user: safeUser, token });
+    return sendJson(res, 201, { ok: true, user: stripPasswordHash(newUser), token });
   }
 
   // 2. POST /api/auth/login
@@ -347,17 +327,18 @@ export async function handleApiRequest(req, res) {
     const query = String(body.username || body.email || '').trim().toLowerCase().replace(/^@/, '');
     const password = String(body.password || '');
 
-    const user = Object.values(db.users).find(
-      (u) => u.username.toLowerCase() === query || (u.email && u.email.toLowerCase() === query)
-    );
-
-    if (!user || user.passwordHash !== hashPassword(password)) {
+    const user = await db.findUserByLogin(query);
+    if (!user || !user.passwordHash || user.passwordHash !== hashPassword(password)) {
       return sendJson(res, 401, { ok: false, error: 'Invalid username or password' });
     }
 
     const token = crypto.randomBytes(24).toString('hex');
-    const { passwordHash: _, ...safeUser } = user;
-    return sendJson(res, 200, { ok: true, user: safeUser, entries: user.entries || [], token });
+    return sendJson(res, 200, {
+      ok: true,
+      user: stripPasswordHash(user),
+      entries: user.entries || [],
+      token
+    });
   }
 
   // 2b. POST /api/auth/google (Google Identity Services ID token verification & upsert)
@@ -436,21 +417,18 @@ export async function handleApiRequest(req, res) {
     const fullName = lastName ? `${firstName} ${lastName}` : firstName;
     const initials = ((firstName[0] || 'U') + (lastName[0] || firstName[1] || '')).toUpperCase();
 
-    let existingUser = Object.values(db.users).find(
-      (u) =>
-        (u.googleSub && u.googleSub === googleSub) ||
-        (u.email && u.email.toLowerCase() === email)
-    );
-
+    let userRecord = await db.findUserByGoogleOrEmail(googleSub, email);
     let isNewUser = false;
-    if (existingUser) {
-      existingUser.googleSub = googleSub;
-      existingUser.email = email;
-      if (!existingUser.firstName) existingUser.firstName = firstName;
-      if (existingUser.lastName === undefined) existingUser.lastName = lastName;
-      if (!existingUser.name) existingUser.name = fullName;
-      if (!existingUser.avatarClass) existingUser.avatarClass = avatarClassFromName(existingUser.firstName);
-      if (!Array.isArray(existingUser.entries)) existingUser.entries = [];
+
+    if (userRecord) {
+      userRecord = await db.updateUser(userRecord.id, {
+        googleSub,
+        email,
+        firstName: userRecord.firstName || firstName,
+        lastName: userRecord.lastName !== undefined ? userRecord.lastName : lastName,
+        name: userRecord.name || fullName,
+        avatarClass: userRecord.avatarClass || avatarClassFromName(userRecord.firstName || firstName)
+      });
     } else {
       isNewUser = true;
       const baseHandle = email
@@ -460,15 +438,16 @@ export async function handleApiRequest(req, res) {
         .replace(/^[._]+|[._]+$/g, '');
       let candidate = baseHandle.length >= 3 ? baseHandle.slice(0, 20) : `user${baseHandle || 'cnu'}`;
       let suffix = 1;
-      while (db.users[candidate]) {
+      while (await db.getUserById(candidate)) {
         const tag = String(suffix++);
         candidate = `${(baseHandle || 'user').slice(0, Math.max(3, 20 - tag.length))}${tag}`;
       }
 
-      existingUser = {
+      userRecord = await db.createUser({
         id: candidate,
         username: candidate,
         email,
+        passwordHash: null,
         googleSub,
         authProvider: 'google',
         firstName,
@@ -478,16 +457,13 @@ export async function handleApiRequest(req, res) {
         shortInitial: firstName[0].toUpperCase(),
         avatarClass: avatarClassFromName(firstName),
         entries: []
-      };
-      db.users[candidate] = existingUser;
+      });
     }
 
-    saveDatabase(db);
-    const { passwordHash: _ignored, ...safeUser } = existingUser;
     return sendJson(res, 200, {
       ok: true,
-      user: safeUser,
-      entries: existingUser.entries || [],
+      user: stripPasswordHash(userRecord),
+      entries: userRecord.entries || [],
       isNewUser
     });
   }
@@ -495,27 +471,20 @@ export async function handleApiRequest(req, res) {
   // 3. GET /api/users/:username
   const userMatch = pathname.match(/^\/api\/users\/([^/]+)$/);
   if (userMatch && method === 'GET') {
-    const uId = userMatch[1].toLowerCase();
-    const user = db.users[uId];
+    const uId = decodeURIComponent(userMatch[1]).toLowerCase();
+    const user = await db.getUserById(uId);
     if (!user) {
       return sendJson(res, 404, { ok: false, error: 'User not found' });
     }
-    const { passwordHash: _, ...safeUser } = user;
-    return sendJson(res, 200, { ok: true, user: safeUser });
+    return sendJson(res, 200, { ok: true, user: stripPasswordHash(user) });
   }
 
-  // 4. DELETE /api/users/:userId (Durable Account Deletion - P1 Fix #7)
+  // 4. DELETE /api/users/:userId (Durable Account Deletion - returns 200 or 404)
   if (userMatch && method === 'DELETE') {
-    const uId = userMatch[1].toLowerCase();
-    if (db.users[uId]) {
-      delete db.users[uId];
-      // Cascade delete any share links owned by this user
-      for (const [token, link] of Object.entries(db.shareLinks)) {
-        if (link.ownerId === uId) {
-          delete db.shareLinks[token];
-        }
-      }
-      saveDatabase(db);
+    const uId = decodeURIComponent(userMatch[1]).toLowerCase();
+    const { deleted } = await db.deleteUser(uId);
+    if (!deleted) {
+      return sendJson(res, 404, { ok: false, error: 'User not found' });
     }
     return sendJson(res, 200, { ok: true, deleted: true });
   }
@@ -523,14 +492,14 @@ export async function handleApiRequest(req, res) {
   // 5. GET /api/schedules/:userId & PUT /api/schedules/:userId
   const scheduleMatch = pathname.match(/^\/api\/schedules\/([^/]+)$/);
   if (scheduleMatch) {
-    const uId = scheduleMatch[1].toLowerCase();
-    const user = db.users[uId];
-    if (!user) {
-      return sendJson(res, 404, { ok: false, error: 'User not found' });
-    }
+    const uId = decodeURIComponent(scheduleMatch[1]).toLowerCase();
 
     if (method === 'GET') {
-      return sendJson(res, 200, { ok: true, entries: user.entries || [] });
+      const entries = await db.getScheduleEntries(uId);
+      if (entries === null) {
+        return sendJson(res, 404, { ok: false, error: 'User not found' });
+      }
+      return sendJson(res, 200, { ok: true, entries });
     }
 
     if (method === 'PUT') {
@@ -538,9 +507,11 @@ export async function handleApiRequest(req, res) {
       if (!Array.isArray(body.entries)) {
         return sendJson(res, 400, { ok: false, error: 'Entries array is required' });
       }
-      user.entries = body.entries;
-      saveDatabase(db);
-      return sendJson(res, 200, { ok: true, count: user.entries.length });
+      const saveRes = await db.replaceScheduleEntries(uId, body.entries);
+      if (!saveRes.found) {
+        return sendJson(res, 404, { ok: false, error: 'User not found' });
+      }
+      return sendJson(res, 200, { ok: true, count: saveRes.count });
     }
   }
 
@@ -548,7 +519,7 @@ export async function handleApiRequest(req, res) {
   if (method === 'POST' && pathname === '/api/share-links') {
     const body = await parseJsonBody(req);
     const ownerId = String(body.ownerId || 'francis').toLowerCase();
-    const owner = db.users[ownerId];
+    const owner = await db.getUserById(ownerId);
     if (!owner) {
       return sendJson(res, 404, { ok: false, error: 'Owner user not found' });
     }
@@ -561,7 +532,6 @@ export async function handleApiRequest(req, res) {
       }
       token = candidate;
     } else {
-      // 128-bit unguessable random hex token
       token = crypto.randomBytes(16).toString('hex');
     }
 
@@ -584,10 +554,10 @@ export async function handleApiRequest(req, res) {
     const nowMs = Date.now();
     const expiresAt = nowMs + expiryDays * 86400000;
 
-    const newLink = {
+    const newLink = await db.createShareLink({
       id: token,
       token,
-      ownerId,
+      ownerId: owner.id,
       audience: body.audience || 'free_busy',
       mode: body.audience || 'free_busy',
       hoursStart: parseMinutes(body.hoursStart, 540),
@@ -596,40 +566,45 @@ export async function handleApiRequest(req, res) {
       expiresAt,
       expiryDays,
       revoked: false
-    };
+    });
 
-    db.shareLinks[token] = newLink;
-    saveDatabase(db);
-
-    const host = req.headers.host || `localhost:${PORT}`;
-    const protocol = req.headers['x-forwarded-proto'] || 'http';
-    const url = `${protocol}://${host}/s/${token}`;
+    const host = req.headers?.host || `localhost:${PORT}`;
+    const protocol = req.headers?.['x-forwarded-proto'] || 'http';
+    const urlStr = `${protocol}://${host}/s/${token}`;
 
     return sendJson(res, 201, {
       ok: true,
       link: newLink,
-      url,
+      url: urlStr,
       token
     });
   }
 
-  // 7. GET /api/s/:token (Server-enforced access control & Cross-device retrieval - P0 Fix #3, #4)
+  // 7. GET /api/s/:token (Server-enforced access control & Cross-device retrieval)
   const shareTokenMatch = pathname.match(/^\/api\/s\/([^/]+)$/);
   if (shareTokenMatch && method === 'GET') {
-    const token = shareTokenMatch[1];
-    const link = db.shareLinks[token];
+    const token = decodeURIComponent(shareTokenMatch[1]);
+    const link = await db.getShareLinkByToken(token);
 
     if (!link) {
       return sendJson(res, 404, { ok: false, error: 'Share link not found' });
     }
     if (link.revoked) {
-      return sendJson(res, 410, { ok: false, error: 'This share link has been revoked by the owner', revoked: true });
+      return sendJson(res, 410, {
+        ok: false,
+        error: 'This share link has been revoked by the owner',
+        revoked: true
+      });
     }
     if (Date.now() > link.expiresAt) {
-      return sendJson(res, 410, { ok: false, error: 'This share link has expired', expired: true });
+      return sendJson(res, 410, {
+        ok: false,
+        error: 'This share link has expired',
+        expired: true
+      });
     }
 
-    const owner = db.users[link.ownerId];
+    const owner = await db.getUserById(link.ownerId);
     if (!owner) {
       return sendJson(res, 404, { ok: false, error: 'Owner account no longer exists' });
     }
@@ -664,16 +639,28 @@ export async function handleApiRequest(req, res) {
     });
   }
 
-  // 8. DELETE /api/share-links/:token (Server-side revocation - P0 Fix #4)
+  // 8. DELETE /api/share-links/:token (Server-side revocation - returns 200, 404, or 410)
   const revokeMatch = pathname.match(/^\/api\/share-links\/([^/]+)$/);
   if (revokeMatch && method === 'DELETE') {
-    const token = revokeMatch[1];
-    const link = db.shareLinks[token];
-    if (!link) {
+    const token = decodeURIComponent(revokeMatch[1]);
+    const revokeRes = await db.revokeShareLink(token);
+    if (!revokeRes.found) {
       return sendJson(res, 404, { ok: false, error: 'Share link not found' });
     }
-    link.revoked = true;
-    saveDatabase(db);
+    if (revokeRes.alreadyRevoked) {
+      return sendJson(res, 410, {
+        ok: false,
+        error: 'This share link has already been revoked',
+        revoked: true
+      });
+    }
+    if (revokeRes.expired) {
+      return sendJson(res, 410, {
+        ok: false,
+        error: 'This share link has already expired',
+        expired: true
+      });
+    }
     return sendJson(res, 200, { ok: true, revoked: true });
   }
 
@@ -836,9 +823,9 @@ export async function handleApiRequest(req, res) {
 }
 
 /* --------------------------------------------------------------------------
-   HTTP Server Listener
+   Unified Request Handler (Local HTTP + Vercel Serverless)
    -------------------------------------------------------------------------- */
-export const server = http.createServer(async (req, res) => {
+export async function handleRequest(req, res) {
   try {
     const handled = await handleApiRequest(req, res);
     if (handled) return;
@@ -846,11 +833,14 @@ export const server = http.createServer(async (req, res) => {
     return sendJson(res, err.statusCode || 500, { ok: false, error: err.message || 'Server error' });
   }
 
-  // Static files & SPA Routing
   const urlPath = (req.url || '/').split('?')[0];
+  if (urlPath.startsWith('/api/')) {
+    return sendJson(res, 404, { ok: false, error: 'API route not found' });
+  }
+
+  // Static files & SPA Routing (local server mode)
   const baseDir = fs.existsSync(path.join(DIST_DIR, 'index.html')) ? DIST_DIR : PUBLIC_DIR;
 
-  // Single-page application route: /s/:id serves index.html
   if (urlPath.startsWith('/s/')) {
     const indexPath = path.join(baseDir, 'index.html');
     fs.readFile(indexPath, (err, content) => {
@@ -887,11 +877,33 @@ export const server = http.createServer(async (req, res) => {
     });
     res.end(content);
   });
-});
+}
 
-if (process.env.NODE_ENV !== 'test') {
-  initDatabase();
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`CNU Free API & static server running at http://localhost:${PORT}`);
+export function createServer() {
+  return http.createServer((req, res) => {
+    handleRequest(req, res);
   });
+}
+
+export const server = createServer();
+
+const isDirectExecution =
+  typeof process !== 'undefined' &&
+  Boolean(process.argv?.[1]) &&
+  path.resolve(process.argv[1]) === __filename;
+
+if (process.env.NODE_ENV !== 'test' && !process.env.VERCEL && isDirectExecution) {
+  getDbClient()
+    .ensureReady()
+    .then(() => {
+      server.listen(PORT, '0.0.0.0', () => {
+        console.log(
+          `CNU Free API & static server running at http://localhost:${PORT} (storage: ${getDbClient().mode})`
+        );
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to initialize CNU Free database:', err);
+      process.exit(1);
+    });
 }

@@ -32,7 +32,10 @@ import { overlap } from '../src/overlap.js';
 import { validateClassEntry, validateUsername, validateAuthForm, validateGroupName, validateProposalInput, validateShareLinkConfig, validateAccessRuleInput } from '../src/validators.js';
 import { repo, selectFriendsAvailability, generateSecureToken, STORAGE_KEY } from '../src/store.js';
 import { storageBridge } from '../src/native.js';
-import { handleApiRequest, initDatabase, resetDatabase, getDatabase } from '../server.js';
+import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase } from '../server.js';
+import { createDatabaseClient } from '../db/client.js';
+import { buildSeedRecords, seedDatabaseIfEmpty } from '../db/init.js';
+import vercelApiHandler from '../api/[...route].js';
 import { isPublicShareRoute, reconcileLaunchRoute } from '../src/main.js';
 
 describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => {
@@ -1579,6 +1582,271 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         globalThis.fetch = origFetch;
         if (prevGoogleClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
         else process.env.GOOGLE_CLIENT_ID = prevGoogleClientId;
+      }
+    });
+
+    it('Postgres + Vercel Migration (Part 1 & 2) — db/client adapter contract, idempotent seed, accurate DELETE status codes, schedule persistence, and Vercel entrypoint', async () => {
+      // 1. Canonical seed records contain 11 users + 146 schedule entries
+      const seedRecs = buildSeedRecords();
+      expect(seedRecs.users).toHaveLength(11);
+      expect(seedRecs.entries).toHaveLength(146);
+
+      // 2. Local fallback adapter selected when DATABASE_URL is unset
+      const localClient = createDatabaseClient({ databaseUrl: '' });
+      expect(localClient.mode).toBe('local');
+
+      // 3. Postgres adapter + idempotent seedDatabaseIfEmpty on empty vs populated DB
+      const executedQueries = [];
+      let fakeUsersCount = 0;
+      const mockPgPool = {
+        async connect() {
+          return {
+            async query(sql, params = []) {
+              executedQueries.push({ sql: String(sql).trim(), params });
+              if (sql.includes('SELECT COUNT(*)::int AS count FROM users')) {
+                return { rows: [{ count: fakeUsersCount }] };
+              }
+              if (sql.startsWith('INSERT INTO users')) {
+                fakeUsersCount += 1;
+                return { rows: [{ id: params[0], username: params[1] }], rowCount: 1 };
+              }
+              if (sql.includes('FROM share_links') && sql.includes('WHERE token = $1')) {
+                return {
+                  rows: [
+                    {
+                      token: 'abcdef0123456789',
+                      owner_id: 'francis',
+                      audience: 'free_busy',
+                      mode: 'free_busy',
+                      hours_start: 540,
+                      hours_end: 1020,
+                      expires_at: String(Date.now() + 86400000),
+                      expiry_days: 7,
+                      revoked: false,
+                      created_at: String(Date.now())
+                    }
+                  ]
+                };
+              }
+              if (sql.startsWith('DELETE FROM users')) {
+                return { rows: [{ id: params[0] }], rowCount: 1 };
+              }
+              return { rows: [], rowCount: 0 };
+            },
+            release() {}
+          };
+        },
+        async query(sql, params = []) {
+          const c = await this.connect();
+          return c.query(sql, params);
+        }
+      };
+
+      const firstSeed = await seedDatabaseIfEmpty(mockPgPool);
+      expect(firstSeed.seeded).toBe(true);
+      expect(firstSeed.userCount).toBe(11);
+      expect(firstSeed.entryCount).toBe(146);
+      expect(executedQueries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS users'))).toBe(true);
+      expect(executedQueries.some((q) => q.sql === 'COMMIT')).toBe(true);
+
+      // Re-running on non-empty DB must be a no-op (never overwrites user edits)
+      const countBeforeSecond = executedQueries.length;
+      const secondSeed = await seedDatabaseIfEmpty(mockPgPool);
+      expect(secondSeed.seeded).toBe(false);
+      const secondRunInserts = executedQueries
+        .slice(countBeforeSecond)
+        .filter((q) => q.sql.startsWith('INSERT INTO'));
+      expect(secondRunInserts).toHaveLength(0);
+
+      // Postgres adapter row mapping (BIGINT string -> Number)
+      const pgClient = createDatabaseClient({ pool: mockPgPool });
+      expect(pgClient.mode).toBe('postgres');
+      const mappedLink = await pgClient.getShareLinkByToken('abcdef0123456789');
+      expect(mappedLink.token).toBe('abcdef0123456789');
+      expect(typeof mappedLink.expiresAt).toBe('number');
+      expect(typeof mappedLink.createdAt).toBe('number');
+
+      // 4. PUT /api/schedules/:userId + GET /api/schedules/:userId persistence
+      resetDatabase();
+      const customEntries = [
+        { id: 'c1', title: 'Distributed Systems (CS401)', day: 0, days: [0], start: 600, end: 690 },
+        { id: 'c2', title: 'Database Internals (CS402)', day: 2, days: [2], start: 780, end: 870 }
+      ];
+      const { req: putReq, res: putRes } = createMockReqRes({
+        method: 'PUT',
+        url: '/api/schedules/francis',
+        body: { entries: customEntries }
+      });
+      await handleRequest(putReq, putRes);
+      expect(putRes.getStatus()).toBe(200);
+      expect(putRes.getBody().count).toBe(2);
+
+      const { req: getSchReq, res: getSchRes } = createMockReqRes({
+        method: 'GET',
+        url: '/api/schedules/francis'
+      });
+      await handleRequest(getSchReq, getSchRes);
+      expect(getSchRes.getStatus()).toBe(200);
+      expect(getSchRes.getBody().entries).toHaveLength(2);
+      expect(getSchRes.getBody().entries[0].title).toBe('Distributed Systems (CS401)');
+
+      // 5. Accurate DELETE status codes (200, 404, 410) for users and share links
+      const { req: delMissingUserReq, res: delMissingUserRes } = createMockReqRes({
+        method: 'DELETE',
+        url: '/api/users/does_not_exist'
+      });
+      await handleRequest(delMissingUserReq, delMissingUserRes);
+      expect(delMissingUserRes.getStatus()).toBe(404);
+
+      const { req: delMissingLinkReq, res: delMissingLinkRes } = createMockReqRes({
+        method: 'DELETE',
+        url: '/api/share-links/missingtoken0000'
+      });
+      await handleRequest(delMissingLinkReq, delMissingLinkRes);
+      expect(delMissingLinkRes.getStatus()).toBe(404);
+
+      const { req: mkLinkReq, res: mkLinkRes } = createMockReqRes({
+        method: 'POST',
+        url: '/api/share-links',
+        body: { ownerId: 'francis', audience: 'free_busy', expiryDays: 7 }
+      });
+      await handleRequest(mkLinkReq, mkLinkRes);
+      const tok = mkLinkRes.getBody().token;
+
+      const { req: rev1Req, res: rev1Res } = createMockReqRes({
+        method: 'DELETE',
+        url: `/api/share-links/${tok}`
+      });
+      await handleRequest(rev1Req, rev1Res);
+      expect(rev1Res.getStatus()).toBe(200);
+
+      // Re-revoking an already revoked link returns 410
+      const { req: rev2Req, res: rev2Res } = createMockReqRes({
+        method: 'DELETE',
+        url: `/api/share-links/${tok}`
+      });
+      await handleRequest(rev2Req, rev2Res);
+      expect(rev2Res.getStatus()).toBe(410);
+      expect(rev2Res.getBody().revoked).toBe(true);
+
+      // 6. Vercel serverless entrypoint forwards /api/health and catch-all rewrites
+      const { req: vReq, res: vRes } = createMockReqRes({
+        method: 'GET',
+        url: '/api/[...route]?route=health'
+      });
+      await vercelApiHandler(vReq, vRes);
+      expect(vRes.getStatus()).toBe(200);
+      expect(vRes.getBody()).toEqual({ ok: true, storage: 'local' });
+    });
+
+    it('Postgres + Vercel Migration (Part 3) — syncs schedule mutations to PUT /api/schedules/:userId and never persists plaintext passwords', () => {
+      repo.resetToSeed();
+      const origFetch = globalThis.fetch;
+      const syncCalls = [];
+
+      globalThis.fetch = async (url, init) => {
+        syncCalls.push({ url, method: init?.method, body: init?.body ? JSON.parse(init.body) : null });
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      };
+
+      try {
+        // 1. Register new account and verify zero plaintext passwords in _state.accounts or persisted storage
+        const secretPassword = 'UltraSecretPassword99!';
+        const regRes = repo.dispatch('AUTH_SUBMIT', {
+          mode: 'create',
+          firstName: 'Nadia',
+          lastName: 'Santos',
+          username: 'nadiasantos',
+          password: secretPassword
+        });
+        expect(regRes.ok).toBe(true);
+
+        const stateNow = repo.getState();
+        expect('password' in stateNow.user).toBe(false);
+        for (const acc of Object.values(stateNow.accounts || {})) {
+          expect('password' in acc).toBe(false);
+          expect('passwordHash' in acc).toBe(false);
+        }
+
+        const rawPersisted = storageBridge.getSync(STORAGE_KEY) || '';
+        expect(rawPersisted).not.toContain(secretPassword);
+        expect(rawPersisted).not.toContain('password123');
+
+        // Re-signing in with wrong password still fails; correct password succeeds
+        const badLogin = repo.dispatch('AUTH_SUBMIT', {
+          mode: 'signin',
+          username: 'nadiasantos',
+          password: 'wrongpassword99'
+        });
+        expect(badLogin.ok).toBe(false);
+        const goodLogin = repo.dispatch('AUTH_SUBMIT', {
+          mode: 'signin',
+          username: 'nadiasantos',
+          password: secretPassword
+        });
+        expect(goodLogin.ok).toBe(true);
+
+        // 2. addEntry, updateEntry, deleteEntry, importEntries sync to PUT /api/schedules/:userId
+        syncCalls.length = 0;
+
+        const addRes = repo.addEntry({
+          title: 'Operating Systems (CS301)',
+          days: [0],
+          start: 540,
+          end: 630
+        });
+        expect(addRes.ok).toBe(true);
+        const addPut = syncCalls.find((c) => c.method === 'PUT' && c.url === '/api/schedules/nadiasantos');
+        expect(addPut).toBeDefined();
+        expect(addPut.body.entries).toHaveLength(1);
+
+        syncCalls.length = 0;
+        const updRes = repo.updateEntry({
+          id: addRes.classId,
+          title: 'Operating Systems Lab (CS301L)',
+          days: [0],
+          start: 540,
+          end: 660
+        });
+        expect(updRes.ok).toBe(true);
+        const updPut = syncCalls.find((c) => c.method === 'PUT' && c.url === '/api/schedules/nadiasantos');
+        expect(updPut).toBeDefined();
+        expect(updPut.body.entries[0].end).toBe(660);
+
+        syncCalls.length = 0;
+        const delRes = repo.deleteEntry({ id: addRes.classId });
+        expect(delRes.ok).toBe(true);
+        const delPut = syncCalls.find((c) => c.method === 'PUT' && c.url === '/api/schedules/nadiasantos');
+        expect(delPut).toBeDefined();
+        expect(delPut.body.entries).toHaveLength(0);
+
+        syncCalls.length = 0;
+        const impRes = repo.importEntries({
+          drafts: [
+            { id: 'd1', title: 'Compilers (CS410)', days: [1], start: 600, end: 690, flag: null }
+          ],
+          strategy: 'replace'
+        });
+        expect(impRes.ok).toBe(true);
+        const impPut = syncCalls.find((c) => c.method === 'PUT' && c.url === '/api/schedules/nadiasantos');
+        expect(impPut).toBeDefined();
+        expect(impPut.body.entries).toHaveLength(1);
+        expect(impPut.body.entries[0].title).toBe('Compilers (CS410)');
+
+        // 3. Offline/rejected fetch falls back gracefully without breaking local state
+        globalThis.fetch = async () => {
+          throw new Error('Offline network error');
+        };
+        const offlineAdd = repo.addEntry({
+          title: 'Networks (CS320)',
+          days: [3],
+          start: 780,
+          end: 870
+        });
+        expect(offlineAdd.ok).toBe(true);
+        expect(repo.getState().user.entries).toHaveLength(2);
+      } finally {
+        globalThis.fetch = origFetch;
       }
     });
   });
