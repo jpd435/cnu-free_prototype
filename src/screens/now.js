@@ -50,32 +50,38 @@ export function renderNowScreen(state) {
         <h1 class="display-xl">cnu free?</h1>
       </div>
 
-      <!-- Group Filter Chips (All, Kalbo, Badminton, STEP) with scroll fade affordance -->
-      <div class="chip-row-wrap">
-        <div class="chip-row" role="tablist" aria-label="Filter by group" data-bind="now-group-chips">
-          <button
-            type="button"
-            class="chip ${groupFilter === 'All' ? 'active' : ''}"
-            data-action="set-now-group-filter"
-            data-group="All"
-          >All</button>
-          ${groups
-            .map((g) => {
-              const isActive = groupFilter.toLowerCase() === g.name.toLowerCase();
-              const gStat = avail.groupStats?.[g.id] || { freeCount: 0, totalCount: g.memberIds.length };
-              return `
+      ${
+        groups.length > 0
+          ? `
+            <!-- Group Filter Chips with scroll fade affordance -->
+            <div class="chip-row-wrap">
+              <div class="chip-row" role="tablist" aria-label="Filter by group" data-bind="now-group-chips">
                 <button
                   type="button"
-                  class="chip ${isActive ? 'active' : ''}"
+                  class="chip ${groupFilter === 'All' ? 'active' : ''}"
                   data-action="set-now-group-filter"
-                  data-group="${escapeHtml(g.name)}"
-                  data-group-free="${gStat.freeCount} of ${gStat.totalCount}"
-                >${escapeHtml(`${g.name} · ${gStat.freeCount}/${gStat.totalCount}`)}</button>
-              `;
-            })
-            .join('')}
-        </div>
-      </div>
+                  data-group="All"
+                >All</button>
+                ${groups
+                  .map((g) => {
+                    const isActive = groupFilter.toLowerCase() === g.name.toLowerCase();
+                    const gStat = avail.groupStats?.[g.id] || { freeCount: 0, totalCount: g.memberIds.length };
+                    return `
+                      <button
+                        type="button"
+                        class="chip ${isActive ? 'active' : ''}"
+                        data-action="set-now-group-filter"
+                        data-group="${escapeHtml(g.name)}"
+                        data-group-free="${gStat.freeCount} of ${gStat.totalCount}"
+                      >${escapeHtml(`${g.name} · ${gStat.freeCount}/${gStat.totalCount}`)}</button>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          `
+          : ''
+      }
 
       ${
         avail.activeGroup
@@ -93,29 +99,42 @@ export function renderNowScreen(state) {
       }
 
       <div class="stack-gap">
-        <!-- Dark Hero Card: Free Right Now (Top 3 Friends + See All Friends Button - Item 1 & 2) -->
+        <!-- Dark Hero Card: Free Right Now (Top 3 Friends + See All Friends OR Clean Add-Friends Prompt) -->
         <section class="card-dark" aria-label="Friends free right now" data-bind="now-hero-card">
           <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
             <div>
-              <div class="eyebrow" style="color:#6CF2A2;">FREE RIGHT NOW</div>
-              <div style="font-family:var(--font-display); font-size:20px; font-weight:800; color:#FFF; margin-top:2px;" data-bind="now-free-count">${escapeHtml(
-                avail.freeNowCount > 0
+              <div class="eyebrow" style="color:var(--free-bright);">FREE RIGHT NOW</div>
+              <div style="font-family:var(--font-display); font-size:20px; font-weight:800; color:var(--card-bg); margin-top:2px;" data-bind="now-free-count">${escapeHtml(
+                (state.friends || []).length === 0
+                  ? 'Add friends to see who’s free'
+                  : avail.freeNowCount > 0
                   ? `${avail.freeNowCount} of your ${avail.totalNonPrivateCount} friends`
                   : `Nobody's free right now`
               )}</div>
-              <div style="font-size:12px; color:#B7C6BF; font-weight:600; margin-top:2px;" data-bind="now-hero-free-until">${escapeHtml(userDay.heroFreeUntilText)}</div>
+              <div style="font-size:12px; color:var(--muted-dark); font-weight:600; margin-top:2px;" data-bind="now-hero-free-until">${escapeHtml(userDay.heroFreeUntilText)}</div>
             </div>
             <span class="pill-free-bright">NOW</span>
           </div>
 
           <div data-bind="now-hero-rows">
             ${
-              avail.freeNowCount === 0
+              (state.friends || []).length === 0
                 ? `
-                  <div style="padding:10px 0; border-top:1px solid rgba(255,255,255,0.12); color:#B7C6BF; font-size:13px;" data-bind="now-hero-empty">
+                  <div style="padding:10px 0 4px; border-top:1px solid rgba(255,255,255,0.12); color:var(--muted-dark); font-size:13px; line-height:1.45;" data-bind="now-hero-empty">
+                    Connect with classmates on CNU Free to compare free windows in real time.
+                  </div>
+                  <button
+                    type="button"
+                    style="width:100%; min-height:44px; padding:10px 0 2px; margin-top:4px; background:none; border:none; border-top:1px solid rgba(255,255,255,0.1); color:var(--free-bright); font-size:13px; font-weight:700; text-align:center; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px;"
+                    data-action="open-find-friends"
+                  >${ICONS.users} Find &amp; add friends →</button>
+                `
+                : avail.freeNowCount === 0
+                ? `
+                  <div style="padding:10px 0; border-top:1px solid rgba(255,255,255,0.12); color:var(--muted-dark); font-size:13px;" data-bind="now-hero-empty">
                     ${
                       avail.nextFriendToBecomeFree
-                        ? `Next free: <strong style="color:#FFFFFF;">${escapeHtml(avail.nextFriendToBecomeFree.friend.firstName)}</strong> at ${escapeHtml(avail.nextFriendToBecomeFree.atFormatted)}`
+                        ? `Next free: <strong style="color:var(--card-bg);">${escapeHtml(avail.nextFriendToBecomeFree.friend.firstName)}</strong> at ${escapeHtml(avail.nextFriendToBecomeFree.atFormatted)}`
                         : `No upcoming shared free windows today.`
                     }
                   </div>
@@ -141,7 +160,7 @@ export function renderNowScreen(state) {
                           <div class="row-body">
                             <div class="dark-friend-name">${escapeHtml(friend.shortName || friend.name)}</div>
                             <div class="dark-friend-sub" data-bind="hero-sub-${escapeHtml(friend.id)}">
-                              <span style="color:#6CF2A2; font-weight:700;">Free now</span> · ${escapeHtml(secondary)}
+                              <span style="color:var(--free-bright); font-weight:700;">Free now</span> · ${escapeHtml(secondary)}
                             </div>
                           </div>
                           <span style="color:rgba(255,255,255,0.4); margin-left:auto; display:inline-flex;">${ICONS.chevronRight}</span>
@@ -157,7 +176,7 @@ export function renderNowScreen(state) {
               ? `
                 <button
                   type="button"
-                  style="width:100%; padding:10px 0 2px; margin-top:4px; background:none; border:none; border-top:1px solid rgba(255,255,255,0.1); color:#6CF2A2; font-size:13px; font-weight:700; text-align:center; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:4px;"
+                  style="width:100%; padding:10px 0 2px; margin-top:4px; background:none; border:none; border-top:1px solid rgba(255,255,255,0.1); color:var(--free-bright); font-size:13px; font-weight:700; text-align:center; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:4px;"
                   data-action="open-friends-tab"
                 >See all friends (${avail.totalNonPrivateCount}) →</button>
               `

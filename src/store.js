@@ -27,7 +27,7 @@
  *   - selectMyScheduleView
  */
 
-import { createSeedState, createCleanState, migrateState } from './seed.js';
+import { createSeedState, createCleanState, createProductionCleanState, migrateState } from './seed.js';
 import {
   now,
   status,
@@ -68,7 +68,7 @@ import {
   validateAccessRuleInput
 } from './validators.js';
 import { canSaveOcrDrafts, createDefaultOcrDrafts } from './ocr-mock.js';
-import { storageBridge } from './native.js';
+import { storageBridge, isInspectorMode } from './native.js';
 
 export const STORAGE_KEY = 'cnu_free_v3_state';
 
@@ -230,7 +230,8 @@ function ensureScheduleRevs(state) {
       state.accounts[accId] = sanitizeAccountRecord(acc);
     }
   }
-  if (state.user && !state.accounts[state.user.id || 'francis']) {
+  const isProdBlankUser = state.dataMode === 'production' && !state.user?.id;
+  if (state.user && !isProdBlankUser && !state.accounts[state.user.id || 'francis']) {
     const uid = state.user.id || 'francis';
     state.accounts[uid] = {
       id: uid,
@@ -268,14 +269,26 @@ function ensureScheduleRevs(state) {
 }
 
 function loadInitialStateSync() {
+  const isBrowserProduction = typeof window !== 'undefined' && !isInspectorMode();
   try {
     const raw = storageBridge.getSync(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      if (isBrowserProduction) {
+        if (parsed?.dataMode === 'production' || parsed?.session?.apiToken) {
+          const migrated = migrateState(parsed);
+          migrated.dataMode = 'production';
+          return ensureScheduleRevs(migrated);
+        }
+        return ensureScheduleRevs(createProductionCleanState());
+      }
       return ensureScheduleRevs(migrateState(parsed));
     }
   } catch (_e) {
     // ignore corrupted storage
+  }
+  if (isBrowserProduction) {
+    return ensureScheduleRevs(createProductionCleanState());
   }
   return ensureScheduleRevs(createSeedState());
 }
@@ -2386,7 +2399,7 @@ export const repo = {
               .catch(() => {});
           }
 
-          result = { ok: true, mode: 'create', nextScreen: '28' };
+          result = { ok: true, mode: 'create', nextScreen: _state.dataMode === 'production' ? '1' : '28' };
         } else {
           // Sign In mode: verify credentials & isolate profile
           let account = _state.accounts[cleanUsername];
@@ -2478,7 +2491,11 @@ export const repo = {
               .catch(() => {});
           }
 
-          result = { ok: true, mode: 'signin', nextScreen: hasZeroClasses ? '28' : '1' };
+          result = {
+            ok: true,
+            mode: 'signin',
+            nextScreen: _state.dataMode === 'production' ? '1' : hasZeroClasses ? '28' : '1'
+          };
         }
         break;
       }
@@ -2583,8 +2600,80 @@ export const repo = {
           ok: true,
           mode: 'google',
           isNewUser: Boolean(payload.isNewUser),
-          nextScreen: hasZeroClasses ? '28' : '1'
+          nextScreen: _state.dataMode === 'production' ? '1' : hasZeroClasses ? '28' : '1'
         };
+        break;
+      }
+
+      case 'HYDRATE_AUTH_SESSION': {
+        const incomingUser = payload?.user;
+        if (!incomingUser || typeof incomingUser !== 'object') {
+          return { ok: false, error: 'Invalid session user payload' };
+        }
+        const userId = String(incomingUser.id || incomingUser.username || '')
+          .trim()
+          .toLowerCase()
+          .replace(/^@/, '');
+        if (!userId) {
+          return { ok: false, error: 'Session user is missing an identifier' };
+        }
+        const firstName = String(
+          incomingUser.firstName || incomingUser.name?.split(/\s+/)[0] || userId
+        ).trim();
+        const lastName = String(incomingUser.lastName || '').trim();
+        const fullName = incomingUser.name || (lastName ? `${firstName} ${lastName}` : firstName);
+        const initials =
+          incomingUser.initials ||
+          ((firstName[0] || 'U') + (lastName[0] || firstName[1] || '')).toUpperCase();
+        const resolvedEntries = Array.isArray(payload.entries)
+          ? cloneState(payload.entries)
+          : Array.isArray(incomingUser.entries)
+          ? cloneState(incomingUser.entries)
+          : [];
+        const existingTarget = _state.accounts?.[userId];
+        const hydratedAccount = sanitizeAccountRecord({
+          id: userId,
+          username: String(incomingUser.username || userId).trim().toLowerCase(),
+          email: String(incomingUser.email || existingTarget?.email || `${userId}@cnu.edu.ph`)
+            .trim()
+            .toLowerCase(),
+          googleSub: incomingUser.googleSub || existingTarget?.googleSub || null,
+          authProvider: incomingUser.authProvider || existingTarget?.authProvider || 'password',
+          firstName,
+          lastName,
+          name: fullName,
+          initials,
+          shortInitial: firstName[0].toUpperCase(),
+          avatarClass: incomingUser.avatarClass || existingTarget?.avatarClass || 'av-ink',
+          timezone: 'Asia/Manila',
+          timeZone: 'Asia/Manila',
+          entries: resolvedEntries,
+          privacyConfig: cloneState(existingTarget?.privacyConfig || _state.privacy || {})
+        });
+        if (!_state.accounts) _state.accounts = {};
+        _state.accounts[userId] = hydratedAccount;
+        _state.user = cloneState(hydratedAccount);
+        _state.scheduleRev = (_state.scheduleRev || 1) + 1;
+        _state.ownerScheduleRev[userId] = (_state.ownerScheduleRev[userId] || 1) + 1;
+        invalidateSelectorsForChange({ ownerId: userId });
+        _state.session = {
+          loggedIn: true,
+          userId,
+          onboarding: resolvedEntries.length === 0,
+          signedOutNotice: false,
+          apiToken:
+            typeof payload.token === 'string' && payload.token.trim()
+              ? payload.token.trim()
+              : _state.session?.apiToken || null
+        };
+        result = { ok: true, nextScreen: '1' };
+        break;
+      }
+
+      case 'RESET_TO_PRODUCTION_AUTH': {
+        _state = ensureScheduleRevs(createProductionCleanState());
+        _selectorCache.clear();
+        result = { ok: true, nextScreen: '26' };
         break;
       }
 

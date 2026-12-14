@@ -2409,5 +2409,62 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         else process.env.GEMINI_MODEL = prevModel;
       }
     });
+
+    it('Production Boot & Session API — GET /api/auth/me verifies Bearer session and production clean state has zero fake friends or groups', async () => {
+      resetDatabase();
+
+      // 1. Missing or invalid Bearer token returns 401 on GET /api/auth/me
+      for (const hdrs of [{}, { Authorization: 'Bearer invalid_me_token_0000' }]) {
+        const { req, res } = createMockReqRes({
+          method: 'GET',
+          url: '/api/auth/me',
+          headers: hdrs
+        });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(401);
+        expect(res.getBody().ok).toBe(false);
+      }
+
+      // 2. Valid Bearer token returns 200 with user (no passwordHash) and entries
+      const token = await loginForToken('francis', 'password123');
+      const { req: meReq, res: meRes } = createMockReqRes({
+        method: 'GET',
+        url: '/api/auth/me',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      await handleApiRequest(meReq, meRes);
+      expect(meRes.getStatus()).toBe(200);
+      const meBody = meRes.getBody();
+      expect(meBody.ok).toBe(true);
+      expect(meBody.user.username).toBe('francis');
+      expect(meBody.user.passwordHash).toBeUndefined();
+      expect(meBody.entries).toHaveLength(17);
+
+      // 3. RESET_TO_PRODUCTION_AUTH starts unauthenticated with zero fake friends or groups, and HYDRATE_AUTH_SESSION restores clean user
+      repo.dispatch('RESET_TO_PRODUCTION_AUTH', {});
+      const cleanProd = repo.getState();
+      expect(cleanProd.dataMode).toBe('production');
+      expect(cleanProd.session.loggedIn).toBe(false);
+      expect(cleanProd.friends).toEqual([]);
+      expect(cleanProd.groups).toEqual([]);
+
+      const hydRes = repo.dispatch('HYDRATE_AUTH_SESSION', {
+        user: { id: 'samcruz', username: 'samcruz', firstName: 'Sam', lastName: 'Cruz', email: 'samcruz@cnu.edu.ph' },
+        entries: [],
+        token: 'tok_me_valid_999'
+      });
+      expect(hydRes.ok).toBe(true);
+      expect(hydRes.nextScreen).toBe('1');
+      const afterHyd = repo.getState();
+      expect(afterHyd.session.loggedIn).toBe(true);
+      expect(afterHyd.session.apiToken).toBe('tok_me_valid_999');
+      expect(afterHyd.friends).toEqual([]);
+      expect(afterHyd.groups).toEqual([]);
+      const htmlNow = renderBaseScreenContent('1', afterHyd);
+      expect(htmlNow).toContain('Add friends to see who’s free');
+      expect(htmlNow).toContain('Add your timetable');
+      expect(htmlNow).not.toContain('Kalbo');
+      expect(htmlNow).not.toContain('Franzen');
+    });
   });
 });

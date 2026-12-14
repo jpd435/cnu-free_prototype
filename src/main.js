@@ -63,6 +63,7 @@ import {
 } from './clock.js';
 import {
   initNativeShell,
+  isInspectorMode,
   isMobileViewportOrNative,
   haptics,
   copyToClipboard,
@@ -95,9 +96,53 @@ function capturePersonStatuses(state, currentNow) {
   return map;
 }
 
+async function verifyProductionSession() {
+  if (isInspectorMode() || isPublicShareRoute() || typeof fetch !== 'function') return;
+  const st = repo.getState();
+  const token = st?.session?.apiToken;
+  if (!token) {
+    if (st?.session?.loggedIn) {
+      // Unverified local-only session without a backend token stays as-is if offline;
+      // fresh unauthenticated production state already opens on Welcome (Screen 26).
+      return;
+    }
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/auth/me', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (res.status === 401) {
+      repo.dispatch('RESET_TO_PRODUCTION_AUTH', {});
+      resetStacksTo('26');
+      renderCurrentScreen({ preserveTimelineScroll: false });
+      return;
+    }
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data?.ok && data?.user) {
+      repo.dispatch('HYDRATE_AUTH_SESSION', {
+        user: data.user,
+        entries: Array.isArray(data.entries) ? data.entries : [],
+        token
+      });
+      scheduleBoundaryTimer(collectAllSchedules);
+      resetStacksTo('1');
+      renderCurrentScreen({ preserveTimelineScroll: false });
+    }
+  } catch (_e) {
+    // Offline fallback: retain current local session state
+  }
+}
+
 export function bootApp() {
   const phoneFrame = document.getElementById('phoneFrame');
   if (!phoneFrame) return;
+
+  const inspectorEnabled = isInspectorMode();
+  document.documentElement.classList.toggle('inspector-mode', inspectorEnabled);
 
   // Apply mobile full-screen class when inside Capacitor or viewport <= 480px (Section 5)
   const updateViewportMode = () => {
@@ -119,7 +164,7 @@ export function bootApp() {
   // Configure router & store listeners
   configureRouter(() => {
     renderCurrentScreen({ preserveTimelineScroll: false });
-    syncDevToolbarUI();
+    if (inspectorEnabled) syncDevToolbarUI();
   });
 
   configureToastRenderer(() => {
@@ -128,9 +173,11 @@ export function bootApp() {
 
   repo.subscribe(() => {
     scheduleBoundaryTimer(collectAllSchedules);
-    syncDevPrivateDropdown();
-    if (_isGridMode) {
-      renderAllScreensGrid();
+    if (inspectorEnabled) {
+      syncDevPrivateDropdown();
+      if (_isGridMode) {
+        renderAllScreensGrid();
+      }
     }
   });
 
@@ -138,9 +185,11 @@ export function bootApp() {
   subscribeClock(() => {
     scheduleBoundaryTimer(collectAllSchedules);
     renderCurrentScreen({ preserveTimelineScroll: true, isClockTick: true });
-    syncDevClockReadout();
-    if (_isGridMode) {
-      renderAllScreensGrid();
+    if (inspectorEnabled) {
+      syncDevClockReadout();
+      if (_isGridMode) {
+        renderAllScreensGrid();
+      }
     }
   });
 
@@ -156,6 +205,9 @@ export function bootApp() {
     scheduleBoundaryTimer(collectAllSchedules);
     reconcileLaunchRoute(repo.getState());
     renderCurrentScreen({ preserveTimelineScroll: false });
+    if (!inspectorEnabled) {
+      verifyProductionSession();
+    }
   });
 
   // Initialize Capacitor native plugins (StatusBar, Keyboard, SplashScreen, App backButton)
@@ -163,16 +215,21 @@ export function bootApp() {
     popScreen();
   });
 
-  // Setup Dev Switcher Toolbar (desktop or ?dev=1)
-  initDevToolbar();
+  // Mount & wire V2 Inspector ONLY when ?inspector=1 is explicitly in the URL
+  if (inspectorEnabled) {
+    mountInspectorChrome();
+    initDevToolbar();
+  }
 
   // Setup delegated click, input, change, keyboard, and touch handlers
   bindAppEvents(phoneFrame);
 
   // Initial render
   renderCurrentScreen({ preserveTimelineScroll: false });
-  syncDevToolbarUI();
-  syncDevClockReadout();
+  if (inspectorEnabled) {
+    syncDevToolbarUI();
+    syncDevClockReadout();
+  }
 
   // Expose programmatic helpers for Playwright E2E and Dev Inspector
   window.navigateToScreen = (id) => {
@@ -198,6 +255,9 @@ export function reconcileLaunchRoute(state) {
   if (isPublicShareRoute()) return;
   if (!state?.session?.loggedIn) {
     resetStacksTo('26');
+  } else if (state.dataMode === 'production') {
+    // Authenticated production users land directly on Now (Home) with clean onboarding cards
+    resetStacksTo('1');
   } else if ((state.user?.entries || []).length === 0) {
     repo.dispatch('SET_UI', {});
     resetStacksTo('28');
@@ -2001,13 +2061,101 @@ async function startOcrScanFlow(pickedPhoto = null) {
 }
 
 /* ==========================================================================
-   DEVELOPER TOOLBAR & ALL-SCREENS GRID EXPLORER (Desktop / ?dev=1)
+   DEVELOPER TOOLBAR & ALL-SCREENS GRID EXPLORER (?inspector=1 ONLY)
    Addendum B §6:
    - (1) Dev clock: Live | presets (Mon 09:30, Tue 09:41, Wed 12:00, Sat 20:30, Sun 10:00) | speed (1×, 60×, 600×)
    - (2) "Simulate schedule change"
    - (3) "Make [friend] private" toggle
    - (4) "Load sample data" and "Reset to clean"
    ========================================================================== */
+
+function mountInspectorChrome() {
+  if (typeof document === 'undefined' || !document.body) return;
+  const stage = document.getElementById('interactiveStage');
+
+  if (!document.getElementById('devToolbar')) {
+    const header = document.createElement('header');
+    header.className = 'dev-toolbar';
+    header.id = 'devToolbar';
+    header.setAttribute('aria-label', 'Developer screen switcher');
+    header.innerHTML = `
+      <div class="dev-toolbar-inner">
+        <div class="dev-brand">
+          <span class="dev-brand-dot" aria-hidden="true"></span>
+          <span>cnu free · V2 Inspector</span>
+          <span id="devClockReadout" style="font-family:var(--font-sans); font-size:11px; font-weight:700; color:var(--free-bright); background:rgba(108,242,162,0.14); padding:3px 8px; border-radius:999px;">LIVE</span>
+        </div>
+
+        <div class="dev-controls">
+          <label for="screenSelect" style="font-size:11px; color:var(--muted-dark); font-weight:700;">Screen:</label>
+          <select id="screenSelect" class="dev-select" aria-label="Select screen"></select>
+
+          <button type="button" class="dev-btn" id="prevScreenBtn" aria-label="Previous screen">← Prev</button>
+          <button type="button" class="dev-btn" id="nextScreenBtn" aria-label="Next screen">Next →</button>
+
+          <label for="devClockPresetSelect" style="font-size:11px; color:var(--muted-dark); font-weight:700;">Clock:</label>
+          <select id="devClockPresetSelect" class="dev-select" aria-label="Select clock preset">
+            <option value="live">Live (Real Device Time)</option>
+            <option value="Mon 09:30">Preset: Mon 09:30</option>
+            <option value="Tue 09:41">Preset: Tue 09:41</option>
+            <option value="Wed 12:00">Preset: Wed 12:00</option>
+            <option value="Sat 20:30">Preset: Sat 20:30</option>
+            <option value="Sun 10:00">Preset: Sun 10:00</option>
+          </select>
+
+          <select id="devClockSpeedSelect" class="dev-select" aria-label="Select clock speed">
+            <option value="1">Speed: 1×</option>
+            <option value="60">Speed: 60×</option>
+            <option value="600">Speed: 600×</option>
+          </select>
+
+          <button type="button" class="dev-btn" id="simulateScheduleChangeBtn" title="Move Gian's Monday Information Management to 14:00-15:30 and notify Inbox">
+            Simulate schedule change
+          </button>
+
+          <select id="makeFriendPrivateSelect" class="dev-select" aria-label="Toggle friend private status">
+            <option value="">Make [friend] private…</option>
+          </select>
+
+          <button type="button" class="dev-btn" id="loadSampleDataBtn" title="Load demo roster (Francis + 10 friends)">
+            Load sample data
+          </button>
+          <button type="button" class="dev-btn" id="resetCleanBtn" title="Reset to clean state">
+            Reset to clean
+          </button>
+
+          <button type="button" class="dev-btn" id="toggleOcrOutcomeBtn" title="Toggle Force OCR Failure (Screen 4 vs Screen 25)">
+            Force OCR failure: OFF
+          </button>
+
+          <button type="button" class="dev-btn" id="toggleGridBtn">
+            All Screens Grid
+          </button>
+        </div>
+      </div>
+
+      <div class="dev-chip-strip" id="devChipStrip" role="toolbar" aria-label="Quick screen jump buttons"></div>
+    `;
+    if (stage && stage.parentNode) {
+      stage.parentNode.insertBefore(header, stage);
+    } else {
+      document.body.prepend(header);
+    }
+  }
+
+  if (!document.getElementById('gridStage')) {
+    const section = document.createElement('section');
+    section.className = 'grid-stage';
+    section.id = 'gridStage';
+    section.setAttribute('aria-label', 'All screens side-by-side matrix');
+    section.innerHTML = '<div class="grid-container" id="gridContainer"></div>';
+    if (stage && stage.parentNode) {
+      stage.parentNode.insertBefore(section, stage.nextSibling);
+    } else {
+      document.body.appendChild(section);
+    }
+  }
+}
 
 function initDevToolbar() {
   const selectEl = document.getElementById('screenSelect');

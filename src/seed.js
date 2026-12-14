@@ -728,6 +728,53 @@ export function createCleanState() {
   };
 }
 
+export function createProductionCleanState() {
+  const clean = createCleanState();
+  return {
+    ...clean,
+    dataMode: 'production',
+    authenticated: false,
+    session: {
+      loggedIn: false,
+      userId: null,
+      onboarding: false,
+      signedOutNotice: false,
+      apiToken: null
+    },
+    user: {
+      ...clean.user,
+      id: '',
+      name: '',
+      firstName: '',
+      lastName: '',
+      username: '',
+      email: '',
+      initials: 'CN',
+      shortInitial: 'C',
+      entries: []
+    },
+    accounts: {},
+    shareLinks: [],
+    directoryPeople: [],
+    directory: [],
+    proposals: [],
+    ui: {
+      ...clean.ui,
+      activeShareLinkId: null,
+      overlapParticipantIds: [],
+      overlapSelectedIds: [],
+      authForm: {
+        firstName: '',
+        lastName: '',
+        username: '',
+        email: '',
+        password: ''
+      },
+      forgotPasswordEmail: ''
+    }
+  };
+}
+
 export function migrateState(stored) {
   if (!stored || typeof stored !== 'object') {
     return createSeedState();

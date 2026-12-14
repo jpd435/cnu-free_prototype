@@ -26,7 +26,7 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     });
 
     await page.setViewportSize({ width: 1280, height: 920 });
-    await page.goto('/?dev=1');
+    await page.goto('/?inspector=1');
 
     const emojiRegex = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u;
 
@@ -52,7 +52,7 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
 
   test('2. Section 6 Navigation Flows, Addendum B roster, Live Clock flip, Back button, and Undo toasts work end-to-end', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 920 });
-    await page.goto('/?dev=1');
+    await page.goto('/?inspector=1');
 
     // Set Dev Clock to Tue 09:41 and verify cnu free? + 4 of your 10 friends on Screen 1, and "10 friends · 4 free now" on Screen 6
     await page.locator('#devClockPresetSelect').selectOption('Tue 09:41');
@@ -163,7 +163,7 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
 
     for (const vp of viewports) {
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      await page.goto('/');
+      await page.goto('/?inspector=1');
 
       // Dev toolbar should be hidden on <= 480px mobile viewport
       await expect(page.locator('#devToolbar')).toBeHidden();
@@ -190,7 +190,7 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
 
   test('4. Persistence across reload, Sign out keeps data, Delete account wipes data', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto('/');
+    await page.goto('/?inspector=1');
 
     const initialCount = await page.evaluate(() => window.CNUFreeRepo.getState().user.entries.length);
     expect(initialCount).toBe(17);
@@ -229,7 +229,7 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
 
     for (const w of widths) {
       await page.setViewportSize({ width: w, height: 750 });
-      await page.goto('/?dev=1');
+      await page.goto('/?inspector=1');
 
       // 1 & 2: Now screen friend list reduction (<=3 items) & See all friends button
       await page.evaluate(() => window.CNUFreeClock.setClockPreset('Tue 09:41'));
@@ -328,5 +328,60 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
         expect(overflow).toBeLessThanOrEqual(1);
       }
     }
+  });
+
+  test('6. Default root / launches clean production app shell with zero inspector chrome, zero phone bezel, and real Welcome/Sign-In flow', async ({ page }) => {
+    for (const vp of [
+      { width: 1280, height: 920 },
+      { width: 390, height: 844 }
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/');
+
+      // Zero inspector DOM elements mounted on default /
+      await expect(page.locator('#devToolbar')).toHaveCount(0);
+      await expect(page.locator('#gridStage')).toHaveCount(0);
+      await expect(page.locator('#screenSelect')).toHaveCount(0);
+      await expect(page.locator('#devChipStrip')).toHaveCount(0);
+
+      // Zero hardware phone-bezel border/radius on #phoneFrame
+      const frameStyle = await page.locator('#phoneFrame').evaluate((el) => {
+        const cs = window.getComputedStyle(el);
+        return {
+          borderRadius: cs.borderRadius,
+          boxShadow: cs.boxShadow,
+          maxWidth: cs.maxWidth
+        };
+      });
+      expect(frameStyle.borderRadius).toBe('0px');
+      expect(frameStyle.boxShadow).not.toContain('0px 0px 0px 10px');
+      expect(frameStyle.boxShadow).not.toContain('rgb(11, 27, 22)');
+
+      // Opens directly on Welcome / Sign In flow (Screen 26), never Screen 1 with fake friends
+      await expect(page.locator('[data-screen-id="26"]')).toBeVisible();
+      const text = await page.locator('#phoneFrame').innerText();
+      expect(text).not.toContain('V2 Inspector');
+      expect(text).not.toContain('Franzen');
+      expect(text).not.toContain('Kalbo');
+    }
+
+    // Creating a new production account lands on clean Now dashboard with zero fake friends/groups
+    await page.setViewportSize({ width: 1280, height: 920 });
+    await page.goto('/');
+    await page.locator('[data-action="open-auth-create"]').click();
+    await expect(page.locator('[data-screen-id="27"]')).toBeVisible();
+    await page.locator('[data-field="auth-firstName"]').fill('Alex');
+    await page.locator('[data-field="auth-lastName"]').fill('Reyes');
+    await page.locator('[data-field="auth-username"]').fill('alexreyes');
+    await page.locator('[data-field="auth-password"]').fill('SecurePass123!');
+    await page.locator('[data-action="submit-auth-form"]').click();
+
+    await expect(page.locator('[data-screen-id="1"]')).toBeVisible();
+    const nowText = await page.locator('#phoneFrame').innerText();
+    expect(nowText).toContain('Add friends to see who’s free');
+    expect(nowText).toContain('Add your timetable');
+    expect(nowText).not.toContain('Franzen');
+    expect(nowText).not.toContain('Kalbo');
+    expect(nowText).not.toContain('Badminton');
   });
 });

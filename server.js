@@ -378,6 +378,21 @@ export async function handleApiRequest(req, res) {
     });
   }
 
+  // 2a. GET /api/auth/me (Verify active Bearer session and return current user + entries)
+  if (method === 'GET' && pathname === '/api/auth/me') {
+    const auth = await requireAuthSession(req, res, db);
+    if (!auth) return true;
+    const user = await db.getUserById(auth.userId);
+    if (!user) {
+      return sendJson(res, 401, { ok: false, error: 'Session user no longer exists' });
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      user: stripPasswordHash(user),
+      entries: user.entries || []
+    });
+  }
+
   // 2b. POST /api/auth/google (Google Identity Services ID token verification & upsert)
   if (method === 'POST' && pathname === '/api/auth/google') {
     let body;

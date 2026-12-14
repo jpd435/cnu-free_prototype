@@ -19,11 +19,21 @@ export function isNativeApp() {
   }
 }
 
+export function isInspectorMode() {
+  try {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search || '');
+    return params.get('inspector') === '1';
+  } catch (_err) {
+    return false;
+  }
+}
+
 export function isMobileViewportOrNative() {
   if (isNativeApp()) return true;
   if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search || '');
-  if (params.get('dev') === '1') return false;
+  if (params.get('inspector') === '1' && window.innerWidth > 480) return false;
   if (params.get('mobile') === '1') return true;
   return window.innerWidth <= 480;
 }
