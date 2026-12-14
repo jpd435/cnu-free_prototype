@@ -2711,4 +2711,17 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(css).toMatch(/\.window-picker-grid\s*\{[^}]*gap:\s*12px/);
     });
   });
+  describe('Overlap CTA and shared window button styling', () => {
+    it('uses the refined suggest CTA class and window picker rules without inline pill styling', () => {
+      const src = fs.readFileSync(path.resolve('src/screens/overlap.js'), 'utf8');
+      expect(src).toContain('overlap-suggest-btn');
+      expect(src).not.toMatch(/btn-mint"\s+style=/);
+      const css = fs.readFileSync(path.resolve('src/styles.css'), 'utf8');
+      expect(css).toMatch(/\.btn-mint\.overlap-suggest-btn\s*\{[^}]*border-radius:\s*14px[^}]*\}/);
+      expect(css).toMatch(/\.btn-mint\.overlap-suggest-btn\s*\{[^}]*min-height:\s*48px/);
+      expect(css).toMatch(/\.btn-mint\.overlap-suggest-btn\s*\{[^}]*padding:\s*12px 18px/);
+      expect(css).toMatch(/\.btn-mint\.overlap-suggest-btn\s*\{[^}]*text-overflow:\s*ellipsis/);
+      expect(css).toMatch(/\.window-picker-card\s*\{[^}]*padding:\s*14px 16px/);
+    });
+  });
 });

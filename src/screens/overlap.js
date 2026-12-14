@@ -311,8 +311,7 @@ export function renderOverlapScreen(state) {
                     </div>
                     <button
                       type="button"
-                      class="btn-mint"
-                      style="width:100%; min-height:44px; padding:0 16px; font-size:13px;"
+                      class="btn-mint overlap-suggest-btn"
                       data-action="suggest-overlap-window"
                       data-bind="overlap-suggest-btn"
                       data-window-start="${activeWindow.start}"

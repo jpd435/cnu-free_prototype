@@ -2188,3 +2188,48 @@ body.native-fullscreen .phone-frame {
 .window-picker-grid {
   gap: 12px;
 }
+
+/* --- Overlap CTA & shared window selector refinements --- */
+.btn-mint.overlap-suggest-btn {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 18px;
+  border-radius: 14px;
+  font-size: 14px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+  text-align: center;
+}
+
+.window-picker-grid {
+  gap: 12px;
+}
+
+.window-picker-card {
+  width: 100%;
+  min-height: 48px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  gap: 12px;
+}
+
+.window-picker-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.window-picker-card .pill-best {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.window-picker-wrap {
+  margin-bottom: 4px;
+}

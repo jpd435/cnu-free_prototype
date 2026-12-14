@@ -517,4 +517,43 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     const hOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     expect(hOverflow).toBe(false);
   });
+  test('10. Overlap Suggest CTA and shared window buttons render crisp, single-line, and unclipped', async ({ page }) => {
+    for (const w of [320, 390]) {
+      await page.setViewportSize({ width: w, height: 844 });
+      await page.goto('/?inspector=1');
+      await page.evaluate(() => window.CNUFreeClock.setClockPreset('Tue 09:41'));
+      await page.evaluate(() => window.navigateToScreen('2'));
+      const cta = page.locator('[data-bind="overlap-suggest-btn"]');
+      await expect(cta).toBeVisible();
+      const cb = await cta.boundingBox();
+      expect(cb.height).toBeGreaterThanOrEqual(48);
+      expect(cb.height).toBeLessThan(64);
+      const radius = await cta.evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+      expect(radius).toBe(14);
+      const oneLine = await cta.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 || getComputedStyle(el).textOverflow === 'ellipsis');
+      expect(oneLine).toBe(true);
+      expect(cb.x).toBeGreaterThanOrEqual(0);
+      expect(cb.x + cb.width).toBeLessThanOrEqual(w);
+
+      const cards = page.locator('.window-picker-card');
+      const n = await cards.count();
+      if (n > 1) {
+        const a = await cards.nth(0).boundingBox();
+        const b = await cards.nth(1).boundingBox();
+        expect(a.height).toBeGreaterThanOrEqual(44);
+        expect(b.y - (a.y + a.height)).toBeGreaterThanOrEqual(10);
+        expect(a.x + a.width).toBeLessThanOrEqual(w);
+      }
+      if (n > 0) {
+        const cr = await cards.first().evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+        expect(cr).toBeGreaterThanOrEqual(14);
+        expect(cr).toBeLessThanOrEqual(16);
+        const pickBefore = await cards.nth(n - 1).getAttribute('data-window-start');
+        await cards.nth(n - 1).click();
+        await expect(page.locator('.window-picker-card.active')).toHaveAttribute('data-window-start', pickBefore);
+      }
+      const overflowX = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      expect(overflowX).toBe(false);
+    }
+  });
 });
