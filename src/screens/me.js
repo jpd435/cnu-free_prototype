@@ -126,7 +126,7 @@ export function renderMeScreen(state) {
               <div class="avatar avatar-sm av-mint" style="color:#073D22;">${ICONS.share}</div>
               <div class="row-body">
                 <div class="row-title">Share links</div>
-                <div class="row-sub">${activeLinks.length} active${activeLinks[0] ? ` · cnufree.com/s/${escapeHtml(activeLinks[0].id)}` : ''}</div>
+                <div class="row-sub">${activeLinks.length} active${activeLinks[0] ? ` · /shared/${escapeHtml(activeLinks[0].token || activeLinks[0].id)}` : ''}</div>
               </div>
               <span style="color:var(--muted);">${ICONS.chevronRight}</span>
             </button>

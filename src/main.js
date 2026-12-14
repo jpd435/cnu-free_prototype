@@ -253,7 +253,13 @@ export function bootApp() {
 export function isPublicShareRoute() {
   const hash = (typeof window !== 'undefined' && window.location?.hash) || '';
   const pathname = (typeof window !== 'undefined' && window.location?.pathname) || '';
-  return hash.startsWith('#/s/') || pathname.startsWith('/s/');
+  return (
+    hash.startsWith('#/s/') ||
+    hash.startsWith('#/shared/') ||
+    pathname.startsWith('/s/') ||
+    pathname.startsWith('/shared/') ||
+    pathname.startsWith('/invite/')
+  );
 }
 
 let _systemThemeBound = false;
@@ -328,10 +334,26 @@ export async function checkShareRoute() {
   const pathname = (typeof window !== 'undefined' && window.location?.pathname) || '';
   let token = '';
 
-  if (pathname.startsWith('/s/')) {
+  if (pathname.startsWith('/shared/')) {
+    token = pathname.slice(8).replace(/^\/+/, '').split('/')[0].split('?')[0];
+  } else if (hash.startsWith('#/shared/')) {
+    token = hash.slice(9).split('?')[0].trim();
+  } else if (pathname.startsWith('/s/')) {
     token = pathname.slice(3).replace(/^\/+/, '').split('/')[0].split('?')[0];
   } else if (hash.startsWith('#/s/')) {
     token = hash.slice(4).split('?')[0].trim();
+  } else if (pathname.startsWith('/invite/')) {
+    const inviteHandle = pathname.slice(8).replace(/^\/+/, '').split('/')[0].split('?')[0];
+    if (inviteHandle) {
+      const st = repo.getState();
+      if (st.session?.loggedIn) {
+        repo.dispatch('SET_UI', { findFriendsQuery: inviteHandle });
+        pushScreen('10');
+      } else {
+        resetStacksTo('26');
+      }
+      return;
+    }
   }
 
   if (token) {
@@ -339,7 +361,7 @@ export async function checkShareRoute() {
     const existing = (state.shareLinks || []).find((l) => l.id === token || l.token === token);
     if (!existing && typeof fetch !== 'undefined') {
       try {
-        const res = await fetch(`/api/s/${encodeURIComponent(token)}`);
+        const res = await fetch(`/api/shared-links/${encodeURIComponent(token)}`);
         if (res.ok) {
           const data = await res.json();
           if (data && data.ok) {
@@ -809,10 +831,22 @@ function bindAppEvents(phoneFrame) {
       }
 
       case 'share-invite-link': {
+        const activeOrigin =
+          typeof window !== 'undefined' &&
+          window.location?.origin &&
+          /^https?:\/\//i.test(window.location.origin)
+            ? window.location.origin
+            : 'https://cnu-free.vercel.app';
+        const activeLink = (state.shareLinks || []).find(
+          (l) => !l.revoked && (!l.expiresAt || Date.now() < l.expiresAt)
+        );
+        const shareUrl = activeLink
+          ? `${activeOrigin}/shared/${activeLink.token || activeLink.id}`
+          : `${activeOrigin}/invite/${encodeURIComponent(state.user.username || state.user.id)}`;
         const res = await shareInviteLink({
           title: 'CNU Free',
           text: `Add me (@${state.user.username}) on CNU Free to compare our schedules!`,
-          url: `https://cnufree.com/invite/${state.user.username}`
+          url: shareUrl
         });
         if (res.cancelled) {
           // User cancelled or dismissed share dialog; no toast
@@ -1369,10 +1403,15 @@ function bindAppEvents(phoneFrame) {
         const linkId = actionEl.getAttribute('data-link-id') || state.ui.activeShareLinkId || 'francis_8472';
         const link = (state.shareLinks || []).find((l) => l.id === linkId || l.token === linkId);
         const origin =
-          typeof window !== 'undefined' && window.location?.origin
+          typeof window !== 'undefined' &&
+          window.location?.origin &&
+          /^https?:\/\//i.test(window.location.origin)
             ? window.location.origin
-            : 'https://cnufree.com';
-        const shareUrl = link?.url || `${origin}/s/${link?.token || linkId}`;
+            : 'https://cnu-free.vercel.app';
+        const shareUrl =
+          link?.url && /^https?:\/\//i.test(link.url) && !link.url.includes('cnufree.com')
+            ? link.url
+            : `${origin}/shared/${link?.token || linkId}`;
         const ok = await copyToClipboard(shareUrl);
         if (ok) {
           haptics.success();
@@ -1380,6 +1419,27 @@ function bindAppEvents(phoneFrame) {
         } else {
           haptics.warning();
           showToast('Failed to copy link');
+        }
+        break;
+      }
+
+      case 'send-friend-request-from-share': {
+        const ownerId = actionEl.getAttribute('data-owner-id');
+        const ownerName = actionEl.getAttribute('data-owner-name') || ownerId;
+        const ownerUsername = actionEl.getAttribute('data-owner-username') || ownerId;
+        if (ownerId) {
+          haptics.light();
+          const res = repo.dispatch('SEND_FRIEND_REQUEST', {
+            personId: ownerId,
+            name: ownerName,
+            username: ownerUsername
+          });
+          if (res.ok) {
+            showToast(res.toast || `Friend request sent to ${ownerName}`);
+          } else if (res.error) {
+            showToast(res.error);
+          }
+          renderCurrentScreen();
         }
         break;
       }

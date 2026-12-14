@@ -3531,8 +3531,14 @@ export const repo = {
         const id = token;
         const expiresAt = currentNow.epochMs + expiryDays * 86400000;
         const expiresLabel = `${expiryDays} ${expiryDays === 1 ? 'day' : 'days'} left`;
-        const origin = (typeof window !== 'undefined' && window.location?.origin) ? window.location.origin : 'https://cnufree.com';
-        const fullUrl = `${origin}/s/${token}`;
+        const origin =
+          typeof window !== 'undefined' &&
+          window.location?.origin &&
+          /^https?:\/\//i.test(window.location.origin)
+            ? window.location.origin
+            : 'https://cnu-free.vercel.app';
+        const fullUrl = `${origin}/shared/${token}`;
+        const visibility = (cfg.audience || 'free_busy') === 'full' ? 'full' : 'busy_free';
 
         const newLink = {
           id,
@@ -3540,6 +3546,7 @@ export const repo = {
           ownerId: _state.user.id,
           url: fullUrl,
           audience: cfg.audience || 'free_busy',
+          visibility,
           mode: cfg.audience || 'free_busy',
           hoursStart: typeof validation.hoursStart === 'number' ? validation.hoursStart : 540,
           hoursEnd: typeof validation.hoursEnd === 'number' ? validation.hoursEnd : 1020,

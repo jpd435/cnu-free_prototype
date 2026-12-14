@@ -634,7 +634,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         expiryDays: 7
       });
       expect(linkRes.ok).toBe(true);
-      expect(linkRes.url).toMatch(/^https?:\/\/.+\/s\/[a-f0-9]{32}$/);
+      expect(linkRes.url).toMatch(/^https?:\/\/.+\/(?:shared|s)\/[a-f0-9]{32}$/);
       expect(linkRes.link.url).toBe(linkRes.url);
 
       // Route checks
@@ -3095,6 +3095,128 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(serverSrc).toContain('maxOutputTokens: 2048');
       expect(serverSrc).toContain('temperature: 0');
       expect(serverSrc).toContain('thinkingBudget: 0');
+    });
+  });
+
+  describe('Tokenized privacy-scoped share links & active origin routing', () => {
+    it('POST/GET/revoke /api/shared-links enforces dynamic origin, busy_free vs full privacy filtering, and revocation', async () => {
+      await resetDatabase();
+      const mockReqRes = (method, url, body = null, extraHeaders = {}) => {
+        const rawBody = body ? JSON.stringify(body) : '';
+        const req = {
+          method,
+          url,
+          headers: { ...extraHeaders },
+          [Symbol.asyncIterator]: async function* () {
+            if (rawBody) yield Buffer.from(rawBody, 'utf8');
+          },
+          on(ev, cb) {
+            if (ev === 'data' && rawBody) cb(Buffer.from(rawBody, 'utf8'));
+            if (ev === 'end') cb();
+          }
+        };
+        let status = 200;
+        let raw = '';
+        const res = {
+          writeHead(code) { status = code; },
+          end(chunk) { raw = chunk ? String(chunk) : ''; },
+          getStatus() { return status; },
+          getBody() { return raw ? JSON.parse(raw) : null; }
+        };
+        return { req, res };
+      };
+
+      const reg = mockReqRes('POST', '/api/auth/register', {
+        firstName: 'Share',
+        lastName: 'Owner',
+        username: 'shareowner1',
+        password: 'Password123!'
+      }, { host: 'cnu-free.vercel.app', 'x-forwarded-proto': 'https' });
+      await handleApiRequest(reg.req, reg.res);
+      expect(reg.res.getStatus()).toBe(201);
+      const { user, token: authToken } = reg.res.getBody();
+      const authHeaders = { authorization: `Bearer ${authToken}`, host: 'cnu-free.vercel.app', 'x-forwarded-proto': 'https' };
+
+      // Save a class with private metadata
+      const putSched = mockReqRes('PUT', `/api/schedules/${user.id}`, {
+        entries: [
+          {
+            id: 'e1',
+            title: 'SECRET101 Private Seminar (Room 404)',
+            short: 'SECRET101',
+            room: 'Room 404',
+            notes: 'Private instructor note',
+            days: [0],
+            day: 0,
+            start: 540,
+            end: 630
+          }
+        ]
+      }, authHeaders);
+      await handleApiRequest(putSched.req, putSched.res);
+      expect(putSched.res.getStatus()).toBe(200);
+
+      // 1. Create busy_free link -> uses active deployment origin & /shared/:token
+      const prevAppUrl = process.env.APP_URL;
+      delete process.env.APP_URL;
+      try {
+        const createBusy = mockReqRes('POST', '/api/shared-links', { visibility: 'busy_free', expiryDays: 7 }, authHeaders);
+        await handleApiRequest(createBusy.req, createBusy.res);
+        expect(createBusy.res.getStatus()).toBe(201);
+        const busyBody = createBusy.res.getBody();
+        expect(busyBody.url).toBe(`https://cnu-free.vercel.app/shared/${busyBody.token}`);
+        expect(busyBody.url).not.toContain('cnufree.com');
+        expect(busyBody.visibility).toBe('busy_free');
+
+        // Guest GET /api/shared-links/:token strips all private fields
+        const getBusy = mockReqRes('GET', `/api/shared-links/${busyBody.token}`);
+        await handleApiRequest(getBusy.req, getBusy.res);
+        expect(getBusy.res.getStatus()).toBe(200);
+        const guestBusy = getBusy.res.getBody();
+        expect(guestBusy.readOnly).toBe(true);
+        expect(guestBusy.visibility).toBe('busy_free');
+        expect(guestBusy.entries).toHaveLength(1);
+        expect(guestBusy.entries[0].title).toBeUndefined();
+        expect(guestBusy.entries[0].room).toBeUndefined();
+        expect(guestBusy.entries[0].notes).toBeUndefined();
+        expect(guestBusy.entries[0].start).toBe(540);
+        expect(guestBusy.entries[0].end).toBe(630);
+
+        // 2. Create full link with APP_URL override -> preserves class title
+        process.env.APP_URL = 'https://staging.cnu-free.example/';
+        const createFull = mockReqRes('POST', '/api/shared-links', { visibility: 'full', expiryDays: 7 }, authHeaders);
+        await handleApiRequest(createFull.req, createFull.res);
+        expect(createFull.res.getStatus()).toBe(201);
+        expect(createFull.res.getBody().url).toBe(`https://staging.cnu-free.example/shared/${createFull.res.getBody().token}`);
+
+        const getFull = mockReqRes('GET', `/api/shared-links/${createFull.res.getBody().token}`);
+        await handleApiRequest(getFull.req, getFull.res);
+        expect(getFull.res.getStatus()).toBe(200);
+        expect(getFull.res.getBody().visibility).toBe('full');
+        expect(getFull.res.getBody().entries[0].title).toBe('SECRET101 Private Seminar (Room 404)');
+
+        // 3. Revoke busy_free link -> subsequent GET returns 410
+        const revokeBusy = mockReqRes('POST', `/api/shared-links/${busyBody.token}/revoke`, null, authHeaders);
+        await handleApiRequest(revokeBusy.req, revokeBusy.res);
+        expect(revokeBusy.res.getStatus()).toBe(200);
+
+        const getAfterRevoke = mockReqRes('GET', `/api/shared-links/${busyBody.token}`);
+        await handleApiRequest(getAfterRevoke.req, getAfterRevoke.res);
+        expect(getAfterRevoke.res.getStatus()).toBe(410);
+      } finally {
+        if (prevAppUrl === undefined) delete process.env.APP_URL;
+        else process.env.APP_URL = prevAppUrl;
+      }
+
+      // 4. Verify vercel.json rewrites /shared/* and /invite/* and no client file hardcodes cnufree.com
+      const vercelCfg = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8'));
+      const sources = (vercelCfg.rewrites || []).map((r) => r.source);
+      expect(sources).toContain('/shared/(.*)');
+      expect(sources).toContain('/invite/(.*)');
+      for (const rel of ['src/main.js', 'src/native.js', 'src/store.js', 'src/screens/me.js']) {
+        const content = fs.readFileSync(path.resolve(rel), 'utf8');
+        expect(content).not.toContain('https://cnufree.com');
+      }
     });
   });
 });

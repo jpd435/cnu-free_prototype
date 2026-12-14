@@ -726,4 +726,59 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     const savedCount = await page.evaluate(() => (window.CNUFreeRepo.getState().user.entries || []).length);
     expect(savedCount).toBe(2);
   });
+
+  test('14. Direct /shared/:token navigation & reload resolves read-only privacy-filtered schedule without 404', async ({ page, request }) => {
+    const uname = `sharee2e_${Date.now().toString(36)}`;
+    const regRes = await request.post('/api/auth/register', {
+      data: { firstName: 'Maya', lastName: 'Reyes', username: uname, password: 'Password123!' }
+    });
+    expect(regRes.status()).toBe(201);
+    const { user, token: authToken } = await regRes.json();
+
+    const schedRes = await request.put(`/api/schedules/${user.id}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+      data: {
+        entries: [
+          {
+            id: 'cls-secret',
+            title: 'HIDDEN_CLASS_999 (Rm 999)',
+            short: 'HIDDEN_CLASS_999',
+            room: 'Rm 999',
+            days: [0, 1, 2, 3, 4, 5, 6],
+            day: 0,
+            start: 540,
+            end: 660
+          }
+        ]
+      }
+    });
+    expect(schedRes.status()).toBe(200);
+
+    const linkRes = await request.post('/api/shared-links', {
+      headers: { Authorization: `Bearer ${authToken}` },
+      data: { visibility: 'busy_free', expiryDays: 7 }
+    });
+    expect(linkRes.status()).toBe(201);
+    const linkData = await linkRes.json();
+    expect(linkData.url).toContain(`/shared/${linkData.token}`);
+    expect(linkData.url).not.toContain('cnufree.com');
+
+    // Navigate directly to /shared/:token as a guest (no inspector, no auth)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/shared/${linkData.token}`);
+    await expect(page.locator('[data-screen-id="38"]')).toBeVisible();
+    await expect(page.locator('#phoneFrame')).toContainText("Maya's day");
+    await expect(page.locator('#phoneFrame')).toContainText('Class details hidden');
+    await expect(page.locator('#phoneFrame')).not.toContainText('HIDDEN_CLASS_999');
+
+    // Reload directly on /shared/:token -> still 200 and renders Screen 38 without 404
+    const reloadRes = await page.reload();
+    expect(reloadRes.status()).toBe(200);
+    await expect(page.locator('[data-screen-id="38"]')).toBeVisible();
+    await expect(page.locator('#phoneFrame')).toContainText("Maya's day");
+
+    // Direct /invite/:username route also resolves cleanly without 404
+    const inviteRes = await page.goto(`/invite/${uname}`);
+    expect(inviteRes.status()).toBe(200);
+  });
 });

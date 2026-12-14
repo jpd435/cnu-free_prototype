@@ -29,12 +29,16 @@ import { privacyLevelToLabel } from '../privacy.js';
 import { selectActiveShareLinks, selectShareLinkStatus } from '../store.js';
 
 function resolveShareLinkUrl(link) {
-  if (link?.url) return link.url;
+  if (link?.url && /^https?:\/\//i.test(link.url) && !link.url.includes('cnufree.com')) {
+    return link.url;
+  }
   const origin =
-    typeof window !== 'undefined' && window.location?.origin
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    /^https?:\/\//i.test(window.location.origin)
       ? window.location.origin
-      : 'https://cnufree.com';
-  return `${origin}/s/${link?.token || link?.id || ''}`;
+      : 'https://cnu-free.vercel.app';
+  return `${origin}/shared/${link?.token || link?.id || ''}`;
 }
 
 function formatCompactHourLabel(minutes) {
@@ -555,10 +559,42 @@ function renderActivePublicShareBody(state, link, dayIndex, currentNow, userSt) 
               : `Busy · Until ${escapeHtml(userSt.untilFormatted || '12:00 PM')}`
           }
         </span>
-        <span style="font-size:12px; color:#5A6862; font-weight:700;">
+        <span style="font-size:12px; color:var(--muted); font-weight:700;">
           ${showFull ? 'Class names visible' : 'Class details hidden'}
         </span>
       </div>
+      ${
+        state.session?.loggedIn && ownerPerson?.id && ownerPerson.id !== state.user?.id
+          ? (() => {
+              const alreadyFriend = (state.friends || []).some(
+                (f) => f.id === ownerPerson.id || f.username === ownerPerson.username
+              );
+              const alreadySent = (state.sentRequests || []).some(
+                (r) => r.id === ownerPerson.id || r.username === ownerPerson.username
+              );
+              return `
+                <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--divider);">
+                  ${
+                    alreadyFriend
+                      ? `<span class="pill-free-soft" data-bind="share-friend-status">Connected as friends</span>`
+                      : alreadySent
+                      ? `<span class="pill-busy" data-bind="share-friend-status">Friend request sent</span>`
+                      : `
+                        <button
+                          type="button"
+                          class="btn-primary"
+                          data-action="send-friend-request-from-share"
+                          data-owner-id="${escapeHtml(ownerPerson.id)}"
+                          data-owner-name="${escapeHtml(ownerPerson.name || ownerPerson.firstName || ownerPerson.username)}"
+                          data-owner-username="${escapeHtml(ownerPerson.username || ownerPerson.id)}"
+                        >Send friend request</button>
+                      `
+                  }
+                </div>
+              `;
+            })()
+          : ''
+      }
     </div>
 
     <div class="day-strip" style="padding:0;" role="tablist" aria-label="Select day">

@@ -1013,8 +1013,26 @@ export async function handleApiRequest(req, res) {
     }
   }
 
-  // 6. POST /api/share-links (Cryptographically secure 128-bit unguessable tokens - P0 Fix #3, #4)
-  if (method === 'POST' && pathname === '/api/share-links') {
+  const resolvePublicOrigin = (request) => {
+    const envUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (envUrl && /^https?:\/\//i.test(envUrl)) {
+      return envUrl;
+    }
+    const host = String(request.headers?.['x-forwarded-host'] || request.headers?.host || '').trim();
+    if (host) {
+      const rawProto = String(request.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+      const protocol = rawProto === 'https' || rawProto === 'http'
+        ? rawProto
+        : /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)
+        ? 'http'
+        : 'https';
+      return `${protocol}://${host}`;
+    }
+    return 'https://cnu-free.vercel.app';
+  };
+
+  // 6. POST /api/shared-links & POST /api/share-links (Cryptographically secure 128-bit tokens)
+  if (method === 'POST' && (pathname === '/api/shared-links' || pathname === '/api/share-links')) {
     const auth = await requireAuthSession(req, res, db);
     if (!auth) return true;
     const body = await parseJsonBody(req);
@@ -1056,6 +1074,15 @@ export async function handleApiRequest(req, res) {
       return fallback;
     };
 
+    const rawScope = String(body.visibility || body.audience || 'busy_free').trim().toLowerCase();
+    const normalizedAudience =
+      rawScope === 'full'
+        ? 'full'
+        : rawScope === 'specific_hours'
+        ? 'specific_hours'
+        : 'free_busy';
+    const visibility = normalizedAudience === 'full' ? 'full' : 'busy_free';
+
     const expiryDays = Number(body.expiryDays) || 7;
     const nowMs = Date.now();
     const expiresAt = nowMs + expiryDays * 86400000;
@@ -1064,8 +1091,9 @@ export async function handleApiRequest(req, res) {
       id: token,
       token,
       ownerId: owner.id,
-      audience: body.audience || 'free_busy',
-      mode: body.audience || 'free_busy',
+      audience: normalizedAudience,
+      visibility,
+      mode: normalizedAudience,
       hoursStart: parseMinutes(body.hoursStart, 540),
       hoursEnd: parseMinutes(body.hoursEnd, 1020),
       createdAt: nowMs,
@@ -1074,20 +1102,20 @@ export async function handleApiRequest(req, res) {
       revoked: false
     });
 
-    const host = req.headers?.host || `localhost:${PORT}`;
-    const protocol = req.headers?.['x-forwarded-proto'] || 'http';
-    const urlStr = `${protocol}://${host}/s/${token}`;
+    const origin = resolvePublicOrigin(req);
+    const urlStr = `${origin}/shared/${token}`;
 
     return sendJson(res, 201, {
       ok: true,
-      link: newLink,
+      link: { ...newLink, visibility, url: urlStr },
       url: urlStr,
+      visibility,
       token
     });
   }
 
-  // 7. GET /api/s/:token (Server-enforced access control & Cross-device retrieval)
-  const shareTokenMatch = pathname.match(/^\/api\/s\/([^/]+)$/);
+  // 7. GET /api/shared-links/:token & GET /api/s/:token (Public/guest read-only resolution with server-side privacy filtering)
+  const shareTokenMatch = pathname.match(/^\/api\/(?:shared-links|s)\/([^/]+)$/);
   if (shareTokenMatch && method === 'GET') {
     const token = decodeURIComponent(shareTokenMatch[1]);
     const link = await db.getShareLinkByToken(token);
@@ -1115,6 +1143,9 @@ export async function handleApiRequest(req, res) {
       return sendJson(res, 404, { ok: false, error: 'Owner account no longer exists' });
     }
 
+    const isFull = link.audience === 'full' || link.visibility === 'full';
+    const visibility = isFull ? 'full' : 'busy_free';
+
     // Only filter owner's entries by hoursStart/hoursEnd when audience === 'specific_hours'
     const rawEntries = owner.entries || [];
     const filteredEntries =
@@ -1122,18 +1153,33 @@ export async function handleApiRequest(req, res) {
         ? rawEntries.filter((e) => e.start < link.hoursEnd && e.end > link.hoursStart)
         : rawEntries;
 
-    // Strip class details whenever audience !== 'full'
-    const sharedEntries =
-      link.audience === 'full'
-        ? filteredEntries.map((e) => ({ ...e }))
-        : filteredEntries.map((e) => {
-            const { title, short, detail, room, code, notes, ...rest } = e;
-            return rest;
-          });
+    // Server-side privacy filter: strip all private class metadata whenever visibility !== 'full'
+    const sharedEntries = isFull
+      ? filteredEntries.map((e) => ({ ...e }))
+      : filteredEntries.map((e) => {
+          const {
+            title: _t,
+            short: _sh,
+            detail: _d,
+            room: _r,
+            code: _c,
+            subjectCode: _sc,
+            section: _sec,
+            instructor: _ins,
+            meetingType: _mt,
+            notes: _n,
+            description: _desc,
+            activity: _act,
+            ...rest
+          } = e;
+          return rest;
+        });
 
     return sendJson(res, 200, {
       ok: true,
-      link,
+      readOnly: true,
+      visibility,
+      link: { ...link, visibility },
       owner: {
         id: owner.id,
         username: owner.username,
@@ -1145,9 +1191,11 @@ export async function handleApiRequest(req, res) {
     });
   }
 
-  // 8. DELETE /api/share-links/:token (Server-side revocation - enforces Bearer ownership)
-  const revokeMatch = pathname.match(/^\/api\/share-links\/([^/]+)$/);
-  if (revokeMatch && method === 'DELETE') {
+  // 8. DELETE /api/shared-links/:token, POST /api/shared-links/:token/revoke, & DELETE /api/share-links/:token
+  const revokeMatch =
+    pathname.match(/^\/api\/(?:shared-links|share-links)\/([^/]+)$/) ||
+    (method === 'POST' ? pathname.match(/^\/api\/shared-links\/([^/]+)\/revoke$/) : null);
+  if (revokeMatch && (method === 'DELETE' || method === 'POST')) {
     const auth = await requireAuthSession(req, res, db);
     if (!auth) return true;
     const token = decodeURIComponent(revokeMatch[1]);
@@ -1413,7 +1461,7 @@ export async function handleRequest(req, res) {
   // Static files & SPA Routing (local server mode)
   const baseDir = fs.existsSync(path.join(DIST_DIR, 'index.html')) ? DIST_DIR : PUBLIC_DIR;
 
-  if (urlPath.startsWith('/s/')) {
+  if (urlPath.startsWith('/s/') || urlPath.startsWith('/shared/') || urlPath.startsWith('/invite/')) {
     const indexPath = path.join(baseDir, 'index.html');
     fs.readFile(indexPath, (err, content) => {
       if (err) {

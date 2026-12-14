@@ -16,12 +16,16 @@ import { selectActiveShareLinks, selectExpiredShareLinks } from '../store.js';
 import { validateProfileForm, validateGroupName } from '../validators.js';
 
 function resolveShareLinkUrl(link) {
-  if (link?.url) return link.url;
+  if (link?.url && /^https?:\/\//i.test(link.url) && !link.url.includes('cnufree.com')) {
+    return link.url;
+  }
   const origin =
-    typeof window !== 'undefined' && window.location?.origin
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    /^https?:\/\//i.test(window.location.origin)
       ? window.location.origin
-      : 'https://cnufree.com';
-  return `${origin}/s/${link?.token || link?.id || ''}`;
+      : 'https://cnu-free.vercel.app';
+  return `${origin}/shared/${link?.token || link?.id || ''}`;
 }
 
 /**

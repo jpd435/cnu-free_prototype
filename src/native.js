@@ -277,8 +277,16 @@ export async function copyToClipboard(text) {
 export async function shareInviteLink({
   title = 'CNU Free',
   text = 'See when I am free on CNU Free',
-  url = 'https://cnufree.com/invite/francis'
+  url = ''
 } = {}) {
+  const activeOrigin =
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    /^https?:\/\//i.test(window.location.origin)
+      ? window.location.origin
+      : 'https://cnu-free.vercel.app';
+  const resolvedUrl = url || `${activeOrigin}/invite/francis`;
+  url = resolvedUrl;
   const plugin = getCapPlugin('Share');
   if (plugin && isNativeApp()) {
     try {
