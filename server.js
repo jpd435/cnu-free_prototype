@@ -743,6 +743,10 @@ export async function handleApiRequest(req, res) {
     }
 
     const session = await db.createSession(user.id);
+    const relationships =
+      typeof db.listRelationships === 'function'
+        ? await db.listRelationships(user.id)
+        : { friends: [], incomingRequests: [], outgoingRequests: [], notifications: [] };
     return sendJson(
       res,
       200,
@@ -750,6 +754,7 @@ export async function handleApiRequest(req, res) {
         ok: true,
         user: stripPasswordHash(user),
         entries: user.entries || [],
+        relationships,
         token: session.token
       },
       { 'Set-Cookie': buildSessionCookie(session.token, req) }
@@ -773,10 +778,15 @@ export async function handleApiRequest(req, res) {
     if (!user) {
       return sendJson(res, 401, { ok: false, error: 'Session user no longer exists' });
     }
+    const relationships =
+      typeof db.listRelationships === 'function'
+        ? await db.listRelationships(user.id)
+        : { friends: [], incomingRequests: [], outgoingRequests: [], notifications: [] };
     return sendJson(res, 200, {
       ok: true,
       user: stripPasswordHash(user),
       entries: user.entries || [],
+      relationships,
       token: auth.token
     });
   }
@@ -920,6 +930,10 @@ export async function handleApiRequest(req, res) {
     }
 
     const session = await db.createSession(userRecord.id);
+    const relationships =
+      typeof db.listRelationships === 'function'
+        ? await db.listRelationships(userRecord.id)
+        : { friends: [], incomingRequests: [], outgoingRequests: [], notifications: [] };
     return sendJson(
       res,
       200,
@@ -927,6 +941,7 @@ export async function handleApiRequest(req, res) {
         ok: true,
         user: stripPasswordHash(userRecord),
         entries: userRecord.entries || [],
+        relationships,
         token: session.token,
         isNewUser
       },
@@ -1249,7 +1264,10 @@ export async function handleApiRequest(req, res) {
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message || 'Invalid JSON request body' });
     }
-    const rawTarget = String(body.targetUserId || body.personId || body.username || '').trim().toLowerCase();
+    const rawTarget = String(body.targetUserId || body.personId || body.username || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^@/, '');
     if (!rawTarget) {
       return sendJson(res, 400, { ok: false, code: 'INVALID_TARGET', error: 'Target user is required' });
     }
@@ -1269,7 +1287,15 @@ export async function handleApiRequest(req, res) {
       ok: true,
       relationshipStatus: 'pending_sent',
       relationship: sendRes.relationship,
-      notification: sendRes.notification
+      notification: sendRes.notification,
+      targetUser: {
+        id: targetUser.id,
+        username: targetUser.username,
+        firstName: targetUser.firstName,
+        lastName: targetUser.lastName || '',
+        name: targetUser.name,
+        avatarClass: targetUser.avatarClass
+      }
     });
   }
 
@@ -1277,7 +1303,10 @@ export async function handleApiRequest(req, res) {
   if (friendRespondMatch && method === 'POST') {
     const auth = await requireAuthSession(req, res, db);
     if (!auth) return true;
-    const requesterId = decodeURIComponent(friendRespondMatch[1]).trim().toLowerCase();
+    const rawRequester = decodeURIComponent(friendRespondMatch[1]).trim().toLowerCase().replace(/^@/, '');
+    const resolvedRequester =
+      (await db.getUserById(rawRequester)) || (await db.findUserByLogin(rawRequester));
+    const requesterId = resolvedRequester ? resolvedRequester.id : rawRequester;
     const action = friendRespondMatch[2];
     const resp = await db.respondFriendRequest(auth.userId, requesterId, action);
     if (!resp.ok) {

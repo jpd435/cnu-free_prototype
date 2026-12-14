@@ -127,6 +127,7 @@ async function verifyProductionSession() {
       repo.dispatch('HYDRATE_AUTH_SESSION', {
         user: data.user,
         entries: Array.isArray(data.entries) ? data.entries : [],
+        relationships: data.relationships || null,
         token: data.token || token || null
       });
       scheduleBoundaryTimer(collectAllSchedules);
@@ -139,6 +140,17 @@ async function verifyProductionSession() {
   } catch (_e) {
     // Offline fallback: retain current local session state
   }
+}
+
+function refreshProductionRelationships() {
+  if (isInspectorMode() || isPublicShareRoute()) return;
+  const st = repo.getState();
+  if (st?.dataMode !== 'production' || !st?.session?.loggedIn) return;
+  repo.syncRelationships().then((res) => {
+    if (res?.ok) {
+      renderCurrentScreen({ preserveTimelineScroll: true });
+    }
+  });
 }
 
 export function bootApp() {
@@ -587,6 +599,9 @@ function bindAppEvents(phoneFrame) {
       case 'switch-tab': {
         const tab = actionEl.getAttribute('data-tab');
         haptics.light();
+        if (tab === 'Friends' || tab === 'Inbox') {
+          refreshProductionRelationships();
+        }
         // Section 6.5: Friends 400ms loading skeleton on first visit
         if (tab === 'Friends' && !state.ui.friendsVisitedOnce) {
           repo.dispatch('SET_UI', { friendsVisitedOnce: true, friendsViewState: 'loading' });
@@ -603,6 +618,7 @@ function bindAppEvents(phoneFrame) {
 
       case 'open-friends-tab': {
         haptics.light();
+        refreshProductionRelationships();
         switchTab('Friends');
         break;
       }
@@ -847,6 +863,7 @@ function bindAppEvents(phoneFrame) {
 
       /* --- Screen 6 / 21 / 22 / 23: Friends --- */
       case 'open-find-friends': {
+        refreshProductionRelationships();
         pushScreen('11');
         break;
       }
@@ -867,12 +884,14 @@ function bindAppEvents(phoneFrame) {
       case 'open-requests-received': {
         repo.dispatch('SET_UI', { requestsTab: 'Received' });
         pushScreen('32');
+        refreshProductionRelationships();
         break;
       }
 
       case 'open-requests-sent': {
         repo.dispatch('SET_UI', { requestsTab: 'Sent' });
         pushScreen('32');
+        refreshProductionRelationships();
         break;
       }
 
@@ -1128,6 +1147,7 @@ function bindAppEvents(phoneFrame) {
         haptics.light();
         repo.dispatch('SET_UI', { requestsTab: tab });
         renderCurrentScreen();
+        refreshProductionRelationships();
         break;
       }
 
@@ -1768,6 +1788,7 @@ function bindAppEvents(phoneFrame) {
           const storeRes = repo.dispatch('GOOGLE_AUTH_SUCCESS', {
             user: data.user,
             entries: data.entries,
+            relationships: data.relationships || null,
             isNewUser: data.isNewUser,
             token: data.token
           });
@@ -1906,6 +1927,7 @@ function bindAppEvents(phoneFrame) {
           repo.dispatch('HYDRATE_AUTH_SESSION', {
             user: data.user,
             entries: data.entries || [],
+            relationships: data.relationships || null,
             token: data.token
           });
           repo.dispatch('SET_UI', {

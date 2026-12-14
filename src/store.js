@@ -2077,6 +2077,94 @@ export function selectFindFriendsResults(state, rawQuery = state.ui.findFriendsQ
 
 const PRIVACY_LEVELS_SET = new Set(['none', 'busy_only', 'free_only', 'free_busy', 'full']);
 
+function formatRelativeTimeAgo(epochMs) {
+  const ts = Number(epochMs);
+  if (!Number.isFinite(ts) || ts <= 0) return 'Just now';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  return `${Math.floor(diffHr / 24)}d`;
+}
+
+function normalizeServerPerson(raw, isFriend = false) {
+  const id = String(raw?.id || raw?.username || '').trim().toLowerCase();
+  const username = String(raw?.username || id).trim().toLowerCase();
+  const firstName = String(raw?.firstName || (raw?.name || username || 'User').split(/\s+/)[0]).trim();
+  const lastName = String(raw?.lastName || '').trim();
+  const fullName = String(raw?.name || (lastName ? `${firstName} ${lastName}` : firstName)).trim();
+  const initials = String(
+    raw?.initials || ((firstName[0] || 'U') + (lastName[0] || firstName[1] || '')).toUpperCase()
+  ).slice(0, 2);
+  const base = {
+    id,
+    personId: id,
+    username,
+    firstName,
+    lastName,
+    name: fullName,
+    shortName: fullName,
+    shortInitial: (firstName[0] || 'U').toUpperCase(),
+    initials,
+    avatarClass: raw?.avatarClass || 'av-mint',
+    mutualCount: Number.isFinite(Number(raw?.mutualCount)) ? Number(raw.mutualCount) : 0,
+    timeAgo: raw?.timeAgo || formatRelativeTimeAgo(raw?.createdAt || raw?.updatedAt),
+    timestamp: Number(raw?.createdAt || raw?.updatedAt) || Date.now()
+  };
+  if (!isFriend) return base;
+  const entries = Array.isArray(raw?.entries) ? cloneState(raw.entries) : [];
+  return {
+    ...base,
+    groupTag: raw?.groupTag || 'Friends',
+    shareLevel: raw?.shareLevel || 'full',
+    shareLevelToUser: raw?.shareLevelToUser || 'full',
+    sharesWithViewer: raw?.sharesWithViewer || 'full',
+    viewerRule: raw?.viewerRule || 'full',
+    relationship: 'friends',
+    updatedAgo: entries.length > 0 ? 'Synced' : 'No timetable yet',
+    entries
+  };
+}
+
+function applyRelationshipsToState(state, rel) {
+  if (!rel || typeof rel !== 'object') return;
+  if (Array.isArray(rel.friends)) {
+    const existingById = new Map((state.friends || []).map((f) => [f.id, f]));
+    state.friends = rel.friends.map((raw) => {
+      const normalized = normalizeServerPerson(raw, true);
+      const prev = existingById.get(normalized.id);
+      if (prev && prev.groupTag && prev.groupTag !== 'Friends') {
+        normalized.groupTag = prev.groupTag;
+      }
+      if (!state.ownerScheduleRev) state.ownerScheduleRev = {};
+      state.ownerScheduleRev[normalized.id] = (state.ownerScheduleRev[normalized.id] || 0) + 1;
+      return normalized;
+    });
+  }
+  if (Array.isArray(rel.incomingRequests)) {
+    state.incomingRequests = rel.incomingRequests.map((raw) => normalizeServerPerson(raw, false));
+  }
+  if (Array.isArray(rel.outgoingRequests)) {
+    state.outgoingRequests = rel.outgoingRequests.map((raw) => normalizeServerPerson(raw, false));
+  }
+  if (Array.isArray(rel.notifications)) {
+    state.notifications = rel.notifications.map((n) => ({
+      id: n.id,
+      userId: n.userId,
+      actorId: n.actorId,
+      personId: n.actorId,
+      kind: n.kind,
+      title: n.title,
+      detail: n.detail || '',
+      unread: Boolean(n.unread),
+      timeAgo: formatRelativeTimeAgo(n.createdAt),
+      createdAt: Number(n.createdAt) || Date.now()
+    }));
+  }
+}
+
 export const repo = {
   getState() {
     return _state;
@@ -2720,6 +2808,9 @@ export const repo = {
           signedOutNotice: false,
           apiToken: incomingToken
         };
+        if (payload.relationships) {
+          applyRelationshipsToState(_state, payload.relationships);
+        }
         _state.ui.googleAuthError = null;
         _state.ui.googleAuthLoading = false;
 
@@ -2817,7 +2908,17 @@ export const repo = {
               ? payload.token.trim()
               : _state.session?.apiToken || null
         };
+        if (payload.relationships) {
+          applyRelationshipsToState(_state, payload.relationships);
+        }
         result = { ok: true, nextScreen: '1' };
+        break;
+      }
+
+      case 'SYNC_RELATIONSHIPS': {
+        applyRelationshipsToState(_state, payload);
+        _selectorCache.clear();
+        result = { ok: true };
         break;
       }
 
@@ -3903,6 +4004,12 @@ export const repo = {
         };
       }
 
+      if (typeof apiCall !== 'function' && _state.dataMode === 'production') {
+        try {
+          await this.syncRelationships();
+        } catch (_e) {}
+      }
+
       return localRes;
     } catch (err) {
       _state = snapshot;
@@ -3916,6 +4023,39 @@ export const repo = {
       };
     } finally {
       _inFlightFriendActions.delete(targetKey);
+    }
+  },
+
+  async syncRelationships() {
+    if (
+      _state.dataMode !== 'production' ||
+      !_state.session?.loggedIn ||
+      typeof fetch !== 'function'
+    ) {
+      return { ok: false, skipped: true };
+    }
+    try {
+      const resp = await fetch('/api/friends/relationships', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: getApiAuthHeaders()
+      });
+      if (!resp.ok) {
+        return { ok: false, status: resp.status };
+      }
+      const data = await resp.json();
+      if (!data?.ok) {
+        return { ok: false };
+      }
+      this.dispatch('SYNC_RELATIONSHIPS', {
+        friends: data.friends || [],
+        incomingRequests: data.incomingRequests || [],
+        outgoingRequests: data.outgoingRequests || [],
+        notifications: data.notifications || []
+      });
+      return { ok: true, data };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not refresh relationships' };
     }
   },
 

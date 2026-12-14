@@ -23,7 +23,7 @@ export function renderFriendsScreen(state, forcedViewState = null) {
     return renderFriendsErrorState();
   }
   if (viewState === 'empty' || state.friends.length === 0) {
-    return renderFriendsEmptyState();
+    return renderFriendsEmptyState(state);
   }
 
   const filter = state.ui.friendsFilter || 'All';
@@ -255,7 +255,9 @@ function renderFriendRow(friend, st) {
   `;
 }
 
-function renderFriendsEmptyState() {
+function renderFriendsEmptyState(state) {
+  const incoming = state?.incomingRequests || [];
+  const incomingCount = incoming.length;
   return `
     <div class="screen-scroll" data-screen-id="21">
       <div class="top-bar" style="padding-bottom:2px;">
@@ -266,7 +268,31 @@ function renderFriendsEmptyState() {
         <h1 class="display-xl">Friends</h1>
       </div>
 
-      <div class="stack-gap" style="margin-top:24px;">
+      <div class="stack-gap" style="margin-top:${incomingCount > 0 ? '8px' : '24px'};">
+        ${
+          incomingCount > 0
+            ? `
+              <div class="card card-pad row incoming-requests-banner" style="padding:12px 14px;">
+                <div class="avatar avatar-sm av-mint" style="color:#073D22;">${incomingCount}</div>
+                <div class="row-body">
+                  <div class="row-title incoming-requests-title">${incomingCount} friend ${incomingCount === 1 ? 'request' : 'requests'}</div>
+                  <div class="row-sub incoming-requests-sub">
+                    ${escapeHtml(
+                      incoming
+                        .map((r) => `${r.name}${r.mutualCount ? ` (${r.mutualCount} mutual)` : ''}`)
+                        .join(' · ')
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="pill-btn-ink"
+                  data-action="open-requests-received"
+                >Review</button>
+              </div>
+            `
+            : ''
+        }
         <div class="card card-pad empty-state-box">
           <div class="empty-illus">${ICONS.users}</div>
           <h2 class="dialog-title">See when friends are free</h2>

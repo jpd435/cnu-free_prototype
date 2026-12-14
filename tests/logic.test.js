@@ -3424,5 +3424,132 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(seedHtml).toContain('Badminton');
       expect(seedHtml).toContain('Gian');
     });
+
+    it('delivers friend requests from Account A to Account B across /api/friends/relationships, /api/auth/me, /api/auth/login, and store hydration', async () => {
+      await resetDatabase();
+      const mockReqRes = (method, url, body = null, extraHeaders = {}) => {
+        const rawBody = body ? JSON.stringify(body) : '';
+        const req = {
+          method,
+          url,
+          headers: { host: 'cnu-free.vercel.app', 'x-forwarded-proto': 'https', ...extraHeaders },
+          [Symbol.asyncIterator]: async function* () {
+            if (rawBody) yield Buffer.from(rawBody, 'utf8');
+          },
+          on(ev, cb) {
+            if (ev === 'data' && rawBody) cb(Buffer.from(rawBody, 'utf8'));
+            if (ev === 'end') cb();
+          }
+        };
+        let status = 200;
+        let raw = '';
+        const res = {
+          writeHead(code) { status = code; },
+          end(chunk) { raw = chunk ? String(chunk) : ''; },
+          getStatus() { return status; },
+          getBody() { return raw ? JSON.parse(raw) : null; }
+        };
+        return { req, res };
+      };
+
+      // 1. Register Account A & Account B
+      const signA = mockReqRes('POST', '/api/auth/register', {
+        username: 'sender_a',
+        password: 'Password123!',
+        firstName: 'Alex',
+        lastName: 'Reyes'
+      });
+      await handleApiRequest(signA.req, signA.res);
+      expect(signA.res.getStatus()).toBe(201);
+      const tokenA = signA.res.getBody().token;
+
+      const signB = mockReqRes('POST', '/api/auth/register', {
+        username: 'recip_b',
+        password: 'Password123!',
+        firstName: 'Bea',
+        lastName: 'Cruz'
+      });
+      await handleApiRequest(signB.req, signB.res);
+      expect(signB.res.getStatus()).toBe(201);
+      const tokenB = signB.res.getBody().token;
+
+      // 2. Account A sends friend request to @recip_b
+      const sendReq = mockReqRes(
+        'POST',
+        '/api/friends/requests',
+        { username: '@recip_b' },
+        { authorization: `Bearer ${tokenA}` }
+      );
+      await handleApiRequest(sendReq.req, sendReq.res);
+      expect(sendReq.res.getStatus()).toBe(201);
+      expect(sendReq.res.getBody().relationshipStatus).toBe('pending_sent');
+
+      // 3. Account B checks GET /api/friends/relationships -> sees Alex in incomingRequests
+      const relB = mockReqRes('GET', '/api/friends/relationships', null, {
+        authorization: `Bearer ${tokenB}`
+      });
+      await handleApiRequest(relB.req, relB.res);
+      expect(relB.res.getStatus()).toBe(200);
+      expect(relB.res.getBody().incomingRequests).toHaveLength(1);
+      expect(relB.res.getBody().incomingRequests[0].username).toBe('sender_a');
+      expect(relB.res.getBody().incomingRequests[0].initials).toBe('AR');
+      expect(relB.res.getBody().outgoingRequests).toHaveLength(0);
+
+      // 4. Account A checks GET /api/friends/relationships -> sees Bea in outgoingRequests
+      const relA = mockReqRes('GET', '/api/friends/relationships', null, {
+        authorization: `Bearer ${tokenA}`
+      });
+      await handleApiRequest(relA.req, relA.res);
+      expect(relA.res.getStatus()).toBe(200);
+      expect(relA.res.getBody().outgoingRequests).toHaveLength(1);
+      expect(relA.res.getBody().outgoingRequests[0].username).toBe('recip_b');
+
+      // 5. Account B checks GET /api/auth/me and POST /api/auth/login -> both include relationships
+      const meB = mockReqRes('GET', '/api/auth/me', null, {
+        authorization: `Bearer ${tokenB}`
+      });
+      await handleApiRequest(meB.req, meB.res);
+      expect(meB.res.getStatus()).toBe(200);
+      expect(meB.res.getBody().relationships.incomingRequests).toHaveLength(1);
+      expect(meB.res.getBody().relationships.incomingRequests[0].username).toBe('sender_a');
+
+      const loginB = mockReqRes('POST', '/api/auth/login', {
+        username: 'recip_b',
+        password: 'Password123!'
+      });
+      await handleApiRequest(loginB.req, loginB.res);
+      expect(loginB.res.getStatus()).toBe(200);
+      expect(loginB.res.getBody().relationships.incomingRequests).toHaveLength(1);
+
+      // 6. Hydrating Account B in client store populates incomingRequests immediately
+      repo.dispatch('RESET_TO_PRODUCTION_AUTH', {});
+      repo.dispatch('HYDRATE_AUTH_SESSION', {
+        user: meB.res.getBody().user,
+        entries: [],
+        relationships: meB.res.getBody().relationships,
+        token: tokenB
+      });
+      expect(repo.getState().incomingRequests).toHaveLength(1);
+      expect(repo.getState().incomingRequests[0].username).toBe('sender_a');
+
+      // 7. Account B accepts via POST /api/friends/requests/sender_a/accept -> both become friends
+      const accB = mockReqRes(
+        'POST',
+        '/api/friends/requests/sender_a/accept',
+        {},
+        { authorization: `Bearer ${tokenB}` }
+      );
+      await handleApiRequest(accB.req, accB.res);
+      expect(accB.res.getStatus()).toBe(200);
+      expect(accB.res.getBody().relationshipStatus).toBe('friends');
+
+      const relBAfter = mockReqRes('GET', '/api/friends/relationships', null, {
+        authorization: `Bearer ${tokenB}`
+      });
+      await handleApiRequest(relBAfter.req, relBAfter.res);
+      expect(relBAfter.res.getBody().incomingRequests).toHaveLength(0);
+      expect(relBAfter.res.getBody().friends).toHaveLength(1);
+      expect(relBAfter.res.getBody().friends[0].username).toBe('sender_a');
+    });
   });
 });

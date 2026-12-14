@@ -888,4 +888,75 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     const shareUrl = await page.evaluate(() => window.CNUFreeRepo.getState().shareLinks[0]?.url || '');
     expect(shareUrl).not.toContain('cnufree.com');
   });
+
+  test('17. Account A friend request appears in Account B Received (Received · 1) and Account A Sent (Sent · 1)', async ({ browser }) => {
+    const suffix = Date.now().toString(36);
+    const userA = `senda_${suffix}`;
+    const userB = `recpb_${suffix}`;
+
+    const ctxA = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const ctxB = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const pageA = await ctxA.newPage();
+    const pageB = await ctxB.newPage();
+
+    try {
+      // 1. Account B signs up first
+      await pageB.goto('/');
+      await pageB.locator('[data-action="open-auth-create"]').click();
+      await pageB.locator('[data-field="auth-firstName"]').fill('Bea');
+      await pageB.locator('[data-field="auth-lastName"]').fill('Cruz');
+      await pageB.locator('[data-field="auth-username"]').fill(userB);
+      await pageB.locator('[data-field="auth-password"]').fill('Password123!');
+      await pageB.locator('[data-action="submit-auth-form"]').click();
+      await expect(pageB.locator('[data-screen-id="1"]')).toBeVisible();
+
+      // 2. Account A signs up, opens Account B's invite link, and sends a friend request
+      await pageA.goto('/');
+      await pageA.locator('[data-action="open-auth-create"]').click();
+      await pageA.locator('[data-field="auth-firstName"]').fill('Alex');
+      await pageA.locator('[data-field="auth-lastName"]').fill('Reyes');
+      await pageA.locator('[data-field="auth-username"]').fill(userA);
+      await pageA.locator('[data-field="auth-password"]').fill('Password123!');
+      await pageA.locator('[data-action="submit-auth-form"]').click();
+      await expect(pageA.locator('[data-screen-id="1"]')).toBeVisible();
+
+      await pageA.goto(`/invite/${userB}`);
+      await expect(pageA.locator('[data-screen-id="38"]')).toBeVisible();
+      await pageA.locator('[data-action="send-friend-request-from-share"]').click();
+      await expect(pageA.locator('[data-bind="share-friend-status"]')).toContainText('Friend request sent');
+
+      // Verify Account A sees Sent · 1 in Requests
+      await pageA.goto('/');
+      await expect(pageA.locator('[data-screen-id="1"]')).toBeVisible();
+      await pageA.locator('[data-action="switch-tab"][data-tab="Friends"]').click();
+      await expect(pageA.locator('[data-screen-id="21"]')).toBeVisible();
+      await pageA.locator('[data-action="open-find-friends"]').first().click();
+      await expect(pageA.locator('[data-screen-id="11"]')).toBeVisible();
+      await pageA.locator('[data-action="open-requests-sent"]').click();
+      await expect(pageA.locator('[data-screen-id="32"]')).toBeVisible();
+      await expect(pageA.locator('[data-action="set-requests-tab"][data-tab="Sent"]')).toContainText('Sent · 1');
+      await expect(pageA.locator('#phoneFrame')).toContainText('Bea Cruz');
+
+      // 3. Account B switches to Friends tab -> sees incoming request banner -> opens Requests -> sees Received · 1
+      await pageB.locator('[data-action="switch-tab"][data-tab="Friends"]').click();
+      await expect(pageB.locator('[data-screen-id="21"]')).toBeVisible();
+      await expect(pageB.locator('.incoming-requests-banner')).toBeVisible();
+      await expect(pageB.locator('.incoming-requests-title')).toContainText('1 friend request');
+      await pageB.locator('[data-action="open-requests-received"]').click();
+      await expect(pageB.locator('[data-screen-id="32"]')).toBeVisible();
+      await expect(pageB.locator('[data-action="set-requests-tab"][data-tab="Received"]')).toContainText('Received · 1');
+      await expect(pageB.locator('#phoneFrame')).toContainText('Alex Reyes');
+      await expect(pageB.locator('#phoneFrame')).toContainText(`@${userA}`);
+
+      // 4. Account B accepts the request -> Received · 0 and Alex Reyes is now a friend
+      await pageB.locator('[data-action="accept-friend-request"]').first().click();
+      await expect(pageB.locator('[data-action="set-requests-tab"][data-tab="Received"]')).toContainText('Received · 0');
+      await pageB.locator('[data-action="nav-back"]').click();
+      await expect(pageB.locator('[data-screen-id="6"]')).toBeVisible();
+      await expect(pageB.locator('#phoneFrame')).toContainText('Alex Reyes');
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
 });

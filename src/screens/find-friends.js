@@ -187,7 +187,11 @@ export function renderRequestsScreen(state) {
                         ${renderAvatar({ initials: req.initials, avatarClass: req.avatarClass })}
                         <div class="row-body">
                           <div class="row-title">${escapeHtml(req.name)}</div>
-                          <div class="row-sub">@${escapeHtml(req.username)} · ${req.mutualCount || 3} mutual friends · ${escapeHtml(req.timeAgo || '2m')}</div>
+                          <div class="row-sub">@${escapeHtml(req.username)} · ${
+                            req.mutualCount > 0
+                              ? `${req.mutualCount} mutual friend${req.mutualCount === 1 ? '' : 's'}`
+                              : 'Friend request'
+                          } · ${escapeHtml(req.timeAgo || 'Just now')}</div>
                         </div>
                       </div>
                       <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">

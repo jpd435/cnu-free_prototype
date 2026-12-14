@@ -660,13 +660,24 @@ export function createPostgresAdapter({
         const otherId = r.from_user_id === uid ? r.to_user_id : r.from_user_id;
         const other = await this.getUserById(otherId);
         if (!other) continue;
+        const firstName = other.firstName || (other.name || other.username || other.id).split(/\s+/)[0];
+        const lastName = other.lastName || '';
+        const initials =
+          other.initials ||
+          ((firstName[0] || 'U') + (lastName[0] || firstName[1] || '')).toUpperCase();
         const summary = {
           id: other.id,
           username: other.username,
-          firstName: other.firstName,
-          lastName: other.lastName || '',
-          name: other.name,
-          avatarClass: other.avatarClass
+          firstName,
+          lastName,
+          name: other.name || (lastName ? `${firstName} ${lastName}` : firstName),
+          initials,
+          shortInitial: (firstName[0] || 'U').toUpperCase(),
+          avatarClass: other.avatarClass || 'av-ink',
+          mutualCount: 0,
+          createdAt: Number(r.created_at) || Date.now(),
+          updatedAt: Number(r.updated_at) || Date.now(),
+          ...(r.status === 'accepted' ? { entries: Array.isArray(other.entries) ? other.entries : [] } : {})
         };
         if (r.status === 'accepted') friends.push(summary);
         else if (r.status === 'pending' && r.to_user_id === uid) incomingRequests.push(summary);
@@ -1143,13 +1154,24 @@ export function createLocalFileAdapter({ dbFile = resolveDefaultDbFile(), autoSe
         const otherId = r.fromUserId === uid ? r.toUserId : r.fromUserId;
         const other = db.users?.[otherId];
         if (!other) continue;
+        const firstName = other.firstName || (other.name || other.username || other.id).split(/\s+/)[0];
+        const lastName = other.lastName || '';
+        const initials =
+          other.initials ||
+          ((firstName[0] || 'U') + (lastName[0] || firstName[1] || '')).toUpperCase();
         const summary = {
           id: other.id,
           username: other.username,
-          firstName: other.firstName,
-          lastName: other.lastName || '',
-          name: other.name,
-          avatarClass: other.avatarClass
+          firstName,
+          lastName,
+          name: other.name || (lastName ? `${firstName} ${lastName}` : firstName),
+          initials,
+          shortInitial: (firstName[0] || 'U').toUpperCase(),
+          avatarClass: other.avatarClass || 'av-ink',
+          mutualCount: 0,
+          createdAt: Number(r.createdAt) || Date.now(),
+          updatedAt: Number(r.updatedAt) || Date.now(),
+          ...(r.status === 'accepted' ? { entries: Array.isArray(other.entries) ? other.entries : [] } : {})
         };
         if (r.status === 'accepted') friends.push(summary);
         else if (r.status === 'pending' && r.toUserId === uid) incomingRequests.push(summary);
