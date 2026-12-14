@@ -57,7 +57,8 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     // Set Dev Clock to Tue 09:41 and verify cnu free? + 4 of your 10 friends on Screen 1, and "10 friends · 4 free now" on Screen 6
     await page.locator('#devClockPresetSelect').selectOption('Tue 09:41');
     await expect(page.locator('#phoneFrame')).toContainText('cnu free?');
-    await expect(page.locator('#phoneFrame')).toContainText('4 of your 10 friends');
+    await expect(page.locator('[data-bind="now-hero-card"] .dark-friend-row')).toHaveCount(4);
+    await expect(page.locator('#phoneFrame')).not.toContainText('of your');
 
     await page.locator('[data-action="switch-tab"][data-tab="Friends"]').click();
     await expect(page.locator('#phoneFrame')).toContainText('10 friends · 4 free now');
@@ -231,16 +232,15 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
       await page.setViewportSize({ width: w, height: 750 });
       await page.goto('/?inspector=1');
 
-      // 1 & 2: Now screen friend list reduction (<=3 items) & See all friends button
+      // 1 & 2: Now hero lists every free friend inline, no counter, no See all footer
       await page.evaluate(() => window.CNUFreeClock.setClockPreset('Tue 09:41'));
       await page.evaluate(() => window.navigateToScreen('1'));
       const heroFriendRows = page.locator('[data-bind="now-hero-card"] .dark-friend-row');
       const heroCount = await heroFriendRows.count();
-      expect(heroCount).toBeLessThanOrEqual(3);
-
-      const seeAllBtn = page.locator('[data-action="open-friends-tab"]');
-      await expect(seeAllBtn).toBeVisible();
-      await seeAllBtn.click();
+      expect(heroCount).toBeGreaterThanOrEqual(4);
+      await expect(page.locator('[data-bind="now-hero-card"]')).not.toContainText(/of your/i);
+      await expect(page.locator('[data-bind="now-hero-card"]')).not.toContainText(/See all friends/i);
+      await page.evaluate(() => window.navigateToScreen('6'));
       await expect(page.locator('[data-screen-id="6"]')).toBeVisible();
 
       // 3: Friends cohesive pattern: status-pill ('Free' or 'Busy') and non-redundant subtitle
@@ -464,5 +464,24 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     const restored = await page.evaluate(() => window.CNUFreeRepo.getState().user);
     expect(restored.username).toBe('samcruz');
     expect(restored.entries.length).toBe(1);
+  });
+  test('8. Production / never hydrates legacy demo friends or groups from stale browser storage', async ({ page }) => {
+    await page.goto('/');
+    await page.evaluate(() => {
+      const demo = {
+        dataMode: 'production',
+        user: { id: 'u-demo', name: 'Demo', entries: [] },
+        friends: [{ id: 'franzen', name: 'Franzen', entries: [] }, { id: 'thea', name: 'Thea', entries: [] }, { id: 'hershey', name: 'Hershey', entries: [] }, { id: 'dane', name: 'Dane', entries: [] }],
+        groups: [{ id: 'kalbo', name: 'Kalbo' }, { id: 'badminton', name: 'Badminton' }, { id: 'step', name: 'STEP' }],
+        session: { isLoggedIn: true, apiToken: null }
+      };
+      localStorage.setItem('cnu_free_v3_state', JSON.stringify(demo));
+    });
+    await page.reload();
+    const st = await page.evaluate(() => window.CNUFreeRepo.getState());
+    expect((st.friends || []).length).toBe(0);
+    expect((st.groups || []).length).toBe(0);
+    const body = await page.locator('body').innerText();
+    for (const n of ['Franzen', 'Thea', 'Hershey', 'Dane', 'Kalbo', 'Badminton', 'STEP']) expect(body).not.toContain(n);
   });
 });

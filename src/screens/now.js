@@ -99,18 +99,18 @@ export function renderNowScreen(state) {
       }
 
       <div class="stack-gap">
-        <!-- Dark Hero Card: Free Right Now (Top 3 Friends + See All Friends OR Clean Add-Friends Prompt) -->
+        <!-- Dark Hero Card: Free Right Now (All Free Friends inline OR Clean Add-Friends Prompt) -->
         <section class="card-dark" aria-label="Friends free right now" data-bind="now-hero-card">
           <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px;">
             <div>
               <div class="eyebrow" style="color:var(--free-bright);">FREE RIGHT NOW</div>
-              <div style="font-family:var(--font-display); font-size:20px; font-weight:800; color:var(--card-bg); margin-top:2px;" data-bind="now-free-count">${escapeHtml(
+              ${
                 (state.friends || []).length === 0
-                  ? 'Add friends to see who’s free'
-                  : avail.freeNowCount > 0
-                  ? `${avail.freeNowCount} of your ${avail.totalNonPrivateCount} friends`
-                  : `Nobody's free right now`
-              )}</div>
+                  ? `<div style="font-family:var(--font-display); font-size:20px; font-weight:800; color:var(--card-bg); margin-top:2px;" data-bind="now-free-count">Add friends to see who’s free</div>`
+                  : avail.freeNowCount === 0
+                  ? `<div style="font-family:var(--font-display); font-size:20px; font-weight:800; color:var(--card-bg); margin-top:2px;" data-bind="now-free-count">Nobody's free right now</div>`
+                  : ''
+              }
               <div style="font-size:12px; color:var(--muted-dark); font-weight:600; margin-top:2px;" data-bind="now-hero-free-until">${escapeHtml(userDay.heroFreeUntilText)}</div>
             </div>
             <span class="pill-free-bright">NOW</span>
@@ -140,7 +140,6 @@ export function renderNowScreen(state) {
                   </div>
                 `
                 : avail.freeNow
-                    .slice(0, 3)
                     .map(({ friend, status: st }) => {
                       const secondary = st.noTimetable
                         ? 'No timetable yet'
@@ -170,18 +169,6 @@ export function renderNowScreen(state) {
                     .join('')
             }
           </div>
-
-          ${
-            avail.totalNonPrivateCount > 0
-              ? `
-                <button
-                  type="button"
-                  style="width:100%; padding:10px 0 2px; margin-top:4px; background:none; border:none; border-top:1px solid rgba(255,255,255,0.1); color:var(--free-bright); font-size:13px; font-weight:700; text-align:center; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:4px;"
-                  data-action="open-friends-tab"
-                >See all friends (${avail.totalNonPrivateCount}) →</button>
-              `
-              : ''
-          }
         </section>
 
         <!-- Your Day Ribbon OR Add Your Timetable Card (7A–9P) -->

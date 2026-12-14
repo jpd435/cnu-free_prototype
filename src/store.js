@@ -282,7 +282,7 @@ function loadInitialStateSync() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (isBrowserProduction) {
-        if (parsed?.dataMode === 'production') {
+        if (parsed?.dataMode === 'production' && parsed?.session?.apiToken) {
           const migrated = migrateState(parsed);
           migrated.dataMode = 'production';
           return ensureScheduleRevs(migrated);

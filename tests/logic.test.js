@@ -26,6 +26,7 @@ import { scanTimetableImage } from '../src/ocr-mock.js';
 import { signInWithGoogle, isGoogleSignInConfigured } from '../src/auth-google.js';
 import { selectOverlapViewData } from '../src/store.js';
 import { renderBaseScreenContent } from '../src/screens/index.js';
+import { renderNowScreen } from '../src/screens/now.js';
 import { setClockPreset, setClockCustom } from '../src/clock.js';
 import { canSee } from '../src/privacy.js';
 import { overlap } from '../src/overlap.js';
@@ -2664,6 +2665,30 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         expect(res.getStatus()).toBe(500);
         expect(res.getBody()).toEqual({ ok: false, error: 'Internal server error' });
       }
+    });
+  });
+  describe('Now screen hero card — Nielsen #6/#8 and production clean slate', () => {
+    it('renders every free friend inline with no counter and no See all friends footer', () => {
+      const state = createSeedState();
+      let best = null;
+      for (const preset of ['Mon 07:30', 'Tue 12:30', 'Wed 12:30', 'Thu 12:30', 'Fri 12:30', 'Sat 10:00', 'Sun 10:00', 'Tue 09:41', 'Mon 20:00']) {
+        setClockPreset(preset);
+        const avail = selectFriendsAvailability(state);
+        if (!best || avail.freeNow.length > best.count) best = { preset, count: avail.freeNow.length };
+      }
+      expect(best.count).toBeGreaterThanOrEqual(4);
+      setClockPreset(best.preset);
+      const html = renderNowScreen(state);
+      const hero = html.slice(html.indexOf('data-bind="now-hero-card"'), html.indexOf('</section>', html.indexOf('data-bind="now-hero-card"')));
+      const rows = (hero.match(/class="dark-friend-row"/g) || []).length;
+      expect(rows).toBe(best.count);
+      expect(hero).not.toMatch(/of your/i);
+      expect(hero).not.toMatch(/See all friends/i);
+      expect(hero).not.toContain('open-friends-tab');
+      expect(hero).toContain('FREE RIGHT NOW');
+      expect(hero).toContain('NOW');
+      const src = fs.readFileSync(path.resolve('src/screens/now.js'), 'utf8');
+      expect(src).not.toMatch(/\.freeNow\s*\.slice\(0, 3\)/);
     });
   });
 });
