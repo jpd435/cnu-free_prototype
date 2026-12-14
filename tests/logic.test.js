@@ -27,6 +27,7 @@ import { signInWithGoogle, isGoogleSignInConfigured } from '../src/auth-google.j
 import { selectOverlapViewData } from '../src/store.js';
 import { renderBaseScreenContent } from '../src/screens/index.js';
 import { renderNowScreen } from '../src/screens/now.js';
+import { renderFriendsScreen } from '../src/screens/friends.js';
 import { setClockPreset, setClockCustom } from '../src/clock.js';
 import { canSee } from '../src/privacy.js';
 import { overlap } from '../src/overlap.js';
@@ -2689,6 +2690,25 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(hero).toContain('NOW');
       const src = fs.readFileSync(path.resolve('src/screens/now.js'), 'utf8');
       expect(src).not.toMatch(/\.freeNow\s*\.slice\(0, 3\)/);
+    });
+  });
+  describe('Friends & Overlap filter placement and spacing', () => {
+    it('renders availability filters ahead of GROUPS in DOM order with spacing rules in CSS', () => {
+      const html = renderFriendsScreen(createSeedState());
+      const filterIdx = html.indexOf('data-bind="friends-filter-bar"');
+      const groupsIdx = html.indexOf('data-bind="friends-groups-section"');
+      const listIdx = html.indexOf('friends-list-card');
+      expect(filterIdx).toBeGreaterThan(-1);
+      expect(groupsIdx).toBeGreaterThan(filterIdx);
+      expect(listIdx).toBeGreaterThan(groupsIdx);
+      const filterBlock = html.slice(filterIdx, groupsIdx);
+      expect(filterBlock).toContain('data-filter="All"');
+      expect(filterBlock).toContain('data-filter="Free now"');
+      expect(filterBlock).toContain('data-filter="Busy"');
+      expect(filterBlock).not.toContain('GROUPS');
+      const css = fs.readFileSync(path.resolve('src/styles.css'), 'utf8');
+      expect(css).toMatch(/\.friends-list-card \.friend-card-row\s*\{[^}]*padding:\s*12px 0/);
+      expect(css).toMatch(/\.window-picker-grid\s*\{[^}]*gap:\s*12px/);
     });
   });
 });

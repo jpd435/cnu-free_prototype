@@ -2149,3 +2149,42 @@ body.native-fullscreen .phone-frame {
   font-weight: 800;
   letter-spacing: 0.04em;
 }
+
+/* --- Friends & Overlap filter placement and spacing --- */
+.friends-filter-bar,
+.friends-groups-section {
+  margin-top: 4px;
+}
+
+.friends-groups-section .section-header {
+  margin-bottom: 8px;
+}
+
+.friends-filter-bar .chip-row,
+.friends-groups-section .chip-row,
+[data-bind="overlap-participant-chips"] {
+  gap: 10px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.friends-list-card .friend-card-row {
+  padding: 12px 0;
+  gap: 12px;
+}
+
+.friends-list-card {
+  margin-bottom: 20px;
+}
+
+.screen-scroll > .stack-gap {
+  gap: 16px;
+}
+
+.day-strip + .stack-gap {
+  margin-top: 16px;
+}
+
+.window-picker-grid {
+  gap: 12px;
+}

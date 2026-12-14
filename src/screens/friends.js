@@ -110,8 +110,32 @@ export function renderFriendsScreen(state, forcedViewState = null) {
             : ''
         }
 
+        <!-- Availability Filter Bar (pinned above GROUPS) -->
+        <div class="chip-row-wrap friends-filter-bar" data-bind="friends-filter-bar">
+          <div class="chip-row" style="padding:0 16px;" role="tablist" aria-label="Filter friends by availability">
+            <button
+              type="button"
+              class="chip ${filter === 'All' ? 'active' : ''}"
+              data-action="set-friends-filter"
+              data-filter="All"
+            >All · ${avail.totalNonPrivateCount}</button>
+            <button
+              type="button"
+              class="chip ${filter === 'Free now' ? 'active' : ''}"
+              data-action="set-friends-filter"
+              data-filter="Free now"
+            >Free now · ${avail.freeNowCount}</button>
+            <button
+              type="button"
+              class="chip ${filter === 'Busy' ? 'active' : ''}"
+              data-action="set-friends-filter"
+              data-filter="Busy"
+            >Busy · ${avail.busyNowCount}</button>
+          </div>
+        </div>
+
         <!-- Groups Horizontal Chips ("Kalbo · 7", "Badminton · 2", "STEP · 1") -->
-        <div>
+        <div class="friends-groups-section" data-bind="friends-groups-section">
           <div class="section-header" style="margin-top:0;">
             <span class="section-label">GROUPS</span>
             <button type="button" class="section-action" data-action="open-create-group">+ New group</button>
@@ -136,32 +160,8 @@ export function renderFriendsScreen(state, forcedViewState = null) {
           </div>
         </div>
 
-        <!-- Status Filter Chips -->
-        <div class="chip-row-wrap">
-          <div class="chip-row" style="padding:0 16px;" role="tablist" aria-label="Filter friends by availability">
-            <button
-              type="button"
-              class="chip ${filter === 'All' ? 'active' : ''}"
-              data-action="set-friends-filter"
-              data-filter="All"
-            >All · ${avail.totalNonPrivateCount}</button>
-            <button
-              type="button"
-              class="chip ${filter === 'Free now' ? 'active' : ''}"
-              data-action="set-friends-filter"
-              data-filter="Free now"
-            >Free now · ${avail.freeNowCount}</button>
-            <button
-              type="button"
-              class="chip ${filter === 'Busy' ? 'active' : ''}"
-              data-action="set-friends-filter"
-              data-filter="Busy"
-            >Busy · ${avail.busyNowCount}</button>
-          </div>
-        </div>
-
         <!-- Friends List Card (10 rows, scrolls cleanly above tab bar) -->
-        <div class="card card-pad" style="padding:4px 14px;">
+        <div class="card card-pad friends-list-card" style="padding:4px 14px;">
           ${
             visibleRows.length === 0
               ? `

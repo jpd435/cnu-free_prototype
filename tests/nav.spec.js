@@ -484,4 +484,37 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     const body = await page.locator('body').innerText();
     for (const n of ['Franzen', 'Thea', 'Hershey', 'Dane', 'Kalbo', 'Badminton', 'STEP']) expect(body).not.toContain(n);
   });
+  test('9. Friends filters sit above GROUPS; Friends and Overlap lay out without overlap or cramped spacing', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/?inspector=1');
+    await page.evaluate(() => window.navigateToScreen('6'));
+    const filter = page.locator('[data-bind="friends-filter-bar"]');
+    const groups = page.locator('[data-bind="friends-groups-section"]');
+    const list = page.locator('.friends-list-card');
+    const fb = await filter.boundingBox();
+    const gb = await groups.boundingBox();
+    const lb = await list.boundingBox();
+    expect(fb.y + fb.height).toBeLessThanOrEqual(gb.y + 1);
+    expect(gb.y + gb.height).toBeLessThanOrEqual(lb.y + 1);
+    expect(gb.y - (fb.y + fb.height)).toBeGreaterThanOrEqual(0);
+    const chips = filter.locator('.chip');
+    expect(await chips.count()).toBe(3);
+    for (let k = 0; k < 3; k++) expect((await chips.nth(k).boundingBox()).height).toBeGreaterThanOrEqual(44);
+    const rows = page.locator('.friends-list-card .friend-card-row');
+    const r0 = await rows.nth(0).boundingBox();
+    const r1 = await rows.nth(1).boundingBox();
+    expect(r0.height).toBeGreaterThanOrEqual(56);
+    expect(r0.y + r0.height).toBeLessThanOrEqual(r1.y + 1);
+
+    await page.evaluate(() => window.navigateToScreen('2'));
+    const oc = page.locator('[data-bind="overlap-participant-chips"] .chip');
+    const n = await oc.count();
+    expect(n).toBeGreaterThan(0);
+    for (let k = 0; k < n; k++) expect((await oc.nth(k).boundingBox()).height).toBeGreaterThanOrEqual(44);
+    const strip = await page.locator('[data-bind="overlap-day-strip"]').boundingBox();
+    const chipRow = await page.locator('[data-bind="overlap-participant-chips"]').boundingBox();
+    expect(chipRow.y + chipRow.height).toBeLessThanOrEqual(strip.y + 1);
+    const hOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(hOverflow).toBe(false);
+  });
 });
