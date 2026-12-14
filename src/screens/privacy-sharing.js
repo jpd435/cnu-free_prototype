@@ -86,36 +86,37 @@ export function renderPrivacySharingScreen(state) {
   const cfg = state.user.privacyConfig || {
     globalAudience: 'friends',
     personOverrides: {},
-    groupRules: {}
+    groupRules: {},
+    accessOverrides: []
   };
   const activeLinks = selectActiveShareLinks(state);
   const currentLink = activeLinks[0] || null;
 
-  const kalboGroup = (state.groups || []).find((g) => g.id === 'kalbo') || {
-    id: 'kalbo',
-    name: 'Kalbo',
-    initials: 'KA',
-    avatarClass: 'av-mint',
-    memberIds: ['franzen', 'thea', 'hershey', 'ella', 'gelie', 'luanne', 'jellah']
-  };
-  const badmintonGroup = (state.groups || []).find((g) => g.id === 'badminton') || {
-    id: 'badminton',
-    name: 'Badminton',
-    initials: 'BA',
-    avatarClass: 'av-lavender',
-    memberIds: ['gian', 'danica']
-  };
-  const gianFriend = (state.friends || []).find((f) => f.id === 'gian') || {
-    id: 'gian',
-    name: 'Gian',
-    username: 'gian',
-    initials: 'GI',
-    avatarClass: 'av-peach'
-  };
+  const groupAccessRows = (state.groups || [])
+    .filter((g) => Boolean(cfg.groupRules?.[g.id]))
+    .map((g) => ({
+      targetType: 'group',
+      id: g.id,
+      name: g.name,
+      sub: `Group · ${(g.memberIds || []).length} ${(g.memberIds || []).length === 1 ? 'member' : 'members'}`,
+      initials: g.initials || String(g.name || 'GR').slice(0, 2).toUpperCase(),
+      avatarClass: g.avatarClass || 'av-mint',
+      level: cfg.groupRules[g.id]
+    }));
 
-  const kalboLevel = cfg.groupRules?.kalbo || 'free_only';
-  const badmintonLevel = cfg.groupRules?.badminton || 'busy_only';
-  const gianLevel = cfg.personOverrides?.gian || 'full';
+  const personAccessRows = (state.friends || [])
+    .filter((f) => Boolean(cfg.personOverrides?.[f.id]))
+    .map((f) => ({
+      targetType: 'person',
+      id: f.id,
+      name: f.name || f.firstName || f.username,
+      sub: `@${f.username || f.id}`,
+      initials: f.initials || String(f.name || f.username || 'FR').slice(0, 2).toUpperCase(),
+      avatarClass: f.avatarClass || 'av-peach',
+      level: cfg.personOverrides[f.id]
+    }));
+
+  const accessRows = [...groupAccessRows, ...personAccessRows];
 
   return `
     <div class="screen-scroll" data-screen-id="5">
@@ -181,72 +182,43 @@ export function renderPrivacySharingScreen(state) {
           <span class="section-label">ACCESS BY PERSON OR GROUP</span>
           <button type="button" class="section-action" data-action="open-selected-friends-picker">+ Add</button>
         </div>
-        <div class="card card-pad" style="padding:4px 16px;">
-          <div class="row">
-            <button
-              type="button"
-              style="display:flex; align-items:center; gap:12px; flex:1; background:none; border:none; padding:4px 0; text-align:left; cursor:pointer;"
-              data-action="open-selected-friends-picker"
-              data-focus-id="kalbo"
-            >
-              ${renderAvatar({ initials: kalboGroup.initials, avatarClass: kalboGroup.avatarClass })}
-              <div class="row-body">
-                <div class="row-title">${escapeHtml(kalboGroup.name)}</div>
-                <div class="row-sub">Group · ${kalboGroup.memberIds.length} members</div>
-              </div>
-            </button>
-            <button
-              type="button"
-              class="dropdown-pill"
-              data-action="cycle-access-rule"
-              data-target-type="group"
-              data-target-id="kalbo"
-            >${escapeHtml(privacyLevelToLabel(kalboLevel))} ${ICONS.chevronDown}</button>
-          </div>
-
-          <div class="row">
-            <button
-              type="button"
-              style="display:flex; align-items:center; gap:12px; flex:1; background:none; border:none; padding:4px 0; text-align:left; cursor:pointer;"
-              data-action="open-selected-friends-picker"
-              data-focus-id="badminton"
-            >
-              ${renderAvatar({ initials: badmintonGroup.initials, avatarClass: badmintonGroup.avatarClass })}
-              <div class="row-body">
-                <div class="row-title">${escapeHtml(badmintonGroup.name)}</div>
-                <div class="row-sub">Group · ${badmintonGroup.memberIds.length} members</div>
-              </div>
-            </button>
-            <button
-              type="button"
-              class="dropdown-pill"
-              data-action="cycle-access-rule"
-              data-target-type="group"
-              data-target-id="badminton"
-            >${escapeHtml(privacyLevelToLabel(badmintonLevel))} ${ICONS.chevronDown}</button>
-          </div>
-
-          <div class="row">
-            <button
-              type="button"
-              style="display:flex; align-items:center; gap:12px; flex:1; background:none; border:none; padding:4px 0; text-align:left; cursor:pointer;"
-              data-action="open-selected-friends-picker"
-              data-focus-id="gian"
-            >
-              ${renderAvatar({ initials: gianFriend.initials, avatarClass: gianFriend.avatarClass })}
-              <div class="row-body">
-                <div class="row-title">${escapeHtml(gianFriend.name)}</div>
-                <div class="row-sub">@${escapeHtml(gianFriend.username)}</div>
-              </div>
-            </button>
-            <button
-              type="button"
-              class="dropdown-pill"
-              data-action="cycle-access-rule"
-              data-target-type="person"
-              data-target-id="gian"
-            >${escapeHtml(privacyLevelToLabel(gianLevel))} ${ICONS.chevronDown}</button>
-          </div>
+        <div class="card card-pad" style="padding:4px 16px;" data-bind="privacy-access-list">
+          ${
+            accessRows.length === 0
+              ? `
+                <div style="padding:14px 2px;" data-bind="privacy-access-empty">
+                  <div class="row-title" style="font-size:14px;">No custom access rules yet</div>
+                  <div class="row-sub" style="margin-top:2px;">Add friends or create a group to set custom schedule access per person or group.</div>
+                </div>
+              `
+              : accessRows
+                  .map(
+                    (row) => `
+                      <div class="row">
+                        <button
+                          type="button"
+                          style="display:flex; align-items:center; gap:12px; flex:1; background:none; border:none; padding:4px 0; text-align:left; cursor:pointer;"
+                          data-action="open-selected-friends-picker"
+                          data-focus-id="${escapeHtml(row.id)}"
+                        >
+                          ${renderAvatar({ initials: row.initials, avatarClass: row.avatarClass })}
+                          <div class="row-body">
+                            <div class="row-title">${escapeHtml(row.name)}</div>
+                            <div class="row-sub">${escapeHtml(row.sub)}</div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          class="dropdown-pill"
+                          data-action="cycle-access-rule"
+                          data-target-type="${row.targetType}"
+                          data-target-id="${escapeHtml(row.id)}"
+                        >${escapeHtml(privacyLevelToLabel(row.level))} ${ICONS.chevronDown}</button>
+                      </div>
+                    `
+                  )
+                  .join('')
+          }
         </div>
 
         <!-- SHARE LINK CARD (Section 6.6 & Section 7) -->

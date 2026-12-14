@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createSeedState, migrateState } from '../src/seed.js';
+import { createSeedState, createProductionCleanState, migrateState } from '../src/seed.js';
 import {
   now,
   status,
@@ -29,6 +29,7 @@ import { renderBaseScreenContent } from '../src/screens/index.js';
 import { renderNowScreen } from '../src/screens/now.js';
 import { renderFriendsScreen } from '../src/screens/friends.js';
 import { renderMeScreen } from '../src/screens/me.js';
+import { renderPrivacySharingScreen } from '../src/screens/privacy-sharing.js';
 import { setClockPreset, setClockCustom } from '../src/clock.js';
 import { canSee } from '../src/privacy.js';
 import { overlap } from '../src/overlap.js';
@@ -3399,6 +3400,29 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(res1.rolledBack).toBe(true);
       expect(repo.isFriendActionInFlight(targetId)).toBe(false);
       expect((repo.getState().outgoingRequests || []).length).toBe(beforeCount);
+    });
+
+    it('starts new production accounts with blank friends, groups, and accessOverrides (zero Kalbo/Badminton/Gian)', () => {
+      const clean = createProductionCleanState();
+      expect(clean.friends).toEqual([]);
+      expect(clean.groups).toEqual([]);
+      expect(clean.accessOverrides).toEqual([]);
+      expect(clean.user.privacyConfig.personOverrides).toEqual({});
+      expect(clean.user.privacyConfig.groupRules).toEqual({});
+      expect(clean.privacy.personOverrides).toEqual({});
+      expect(clean.privacy.groupRules).toEqual({});
+
+      const privacyHtml = renderPrivacySharingScreen(clean);
+      expect(privacyHtml).toContain('data-bind="privacy-access-empty"');
+      expect(privacyHtml).not.toContain('Kalbo');
+      expect(privacyHtml).not.toContain('Badminton');
+      expect(privacyHtml).not.toContain('Gian');
+
+      // Demo/seed mode still renders Kalbo, Badminton, Gian dynamically from seed data
+      const seedHtml = renderPrivacySharingScreen(createSeedState());
+      expect(seedHtml).toContain('Kalbo');
+      expect(seedHtml).toContain('Badminton');
+      expect(seedHtml).toContain('Gian');
     });
   });
 });

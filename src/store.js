@@ -2652,6 +2652,28 @@ export const repo = {
           ? cloneState(incomingUser.entries)
           : cloneState(existingTarget?.entries || []);
 
+        const blankPrivacyConfig = {
+          globalAudience: 'friends',
+          personOverrides: {},
+          groupRules: {},
+          accessOverrides: []
+        };
+        const isProdMode = _state.dataMode === 'production';
+        const isSwitchingUser = Boolean(_state.user?.id && _state.user.id !== userId);
+        if (isProdMode && (payload.isNewUser || isSwitchingUser || !_state.session?.loggedIn)) {
+          _state.friends = [];
+          _state.groups = [];
+          _state.incomingRequests = [];
+          _state.outgoingRequests = [];
+          _state.connectedRequestCards = [];
+          _state.notifications = [];
+          _state.blockedPeople = [];
+          _state.directoryPeople = [];
+          _state.directory = [];
+          _state.accessOverrides = [];
+          _state.privacy = cloneState(blankPrivacyConfig);
+        }
+
         // Build isolated account without storing any password field
         const googleAccount = {
           id: userId,
@@ -2672,7 +2694,9 @@ export const repo = {
           timezone: 'Asia/Manila',
           timeZone: 'Asia/Manila',
           entries: resolvedEntries,
-          privacyConfig: cloneState(existingTarget?.privacyConfig || _state.privacy || {})
+          privacyConfig: cloneState(
+            existingTarget?.privacyConfig || (isProdMode ? blankPrivacyConfig : _state.privacy || blankPrivacyConfig)
+          )
         };
 
         _state.accounts[userId] = googleAccount;
@@ -2733,6 +2757,27 @@ export const repo = {
           : Array.isArray(incomingUser.entries)
           ? cloneState(incomingUser.entries)
           : [];
+        const blankPrivacyConfig = {
+          globalAudience: 'friends',
+          personOverrides: {},
+          groupRules: {},
+          accessOverrides: []
+        };
+        const isProdMode = _state.dataMode === 'production';
+        const isSwitchingUser = Boolean(_state.user?.id && _state.user.id !== userId);
+        if (isProdMode && (isSwitchingUser || !_state.session?.loggedIn)) {
+          _state.friends = [];
+          _state.groups = [];
+          _state.incomingRequests = [];
+          _state.outgoingRequests = [];
+          _state.connectedRequestCards = [];
+          _state.notifications = [];
+          _state.blockedPeople = [];
+          _state.directoryPeople = [];
+          _state.directory = [];
+          _state.accessOverrides = [];
+          _state.privacy = cloneState(blankPrivacyConfig);
+        }
         const existingTarget = _state.accounts?.[userId];
         const hydratedAccount = sanitizeAccountRecord({
           id: userId,
@@ -2751,7 +2796,9 @@ export const repo = {
           timezone: 'Asia/Manila',
           timeZone: 'Asia/Manila',
           entries: resolvedEntries,
-          privacyConfig: cloneState(existingTarget?.privacyConfig || _state.privacy || {})
+          privacyConfig: cloneState(
+            existingTarget?.privacyConfig || (isProdMode ? blankPrivacyConfig : _state.privacy || blankPrivacyConfig)
+          )
         });
         if (!_state.accounts) _state.accounts = {};
         _state.accounts[userId] = hydratedAccount;

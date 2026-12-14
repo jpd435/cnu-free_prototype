@@ -842,4 +842,50 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     await sendBtn.click();
     await expect(page.locator('[data-bind="share-friend-status"]')).toContainText('Friend request sent');
   });
+
+  test('16. Brand-new account has blank Friends, blank Privacy & sharing access rules (no Kalbo/Badminton/Gian), and active-origin share URLs', async ({ page }) => {
+    const freshUser = `fresh_${Date.now().toString(36)}`;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+
+    // Create a brand-new real account via Welcome -> Create account
+    await page.locator('[data-action="open-auth-create"]').click();
+    await expect(page.locator('[data-screen-id="27"]')).toBeVisible();
+    await page.locator('[data-field="auth-firstName"]').fill('Nina');
+    await page.locator('[data-field="auth-lastName"]').fill('Santos');
+    await page.locator('[data-field="auth-username"]').fill(freshUser);
+    await page.locator('[data-field="auth-password"]').fill('Password123!');
+    await page.locator('[data-action="submit-auth-form"]').click();
+
+    await expect(page.locator('[data-screen-id="1"]')).toBeVisible();
+
+    // Verify Friends tab renders empty state (Screen 21) with zero demo friends or groups
+    await page.locator('[data-action="switch-tab"][data-tab="Friends"]').click();
+    await expect(page.locator('[data-screen-id="21"]')).toBeVisible();
+    const friendsText = await page.locator('#phoneFrame').innerText();
+    expect(friendsText).toContain('0 FRIENDS');
+    for (const demo of ['Kalbo', 'Badminton', 'Gian', 'Franzen', 'Thea']) {
+      expect(friendsText).not.toContain(demo);
+    }
+
+    // Verify Me -> Who sees my schedule (Privacy & sharing) has zero Kalbo/Badminton/Gian access rows
+    await page.locator('[data-action="switch-tab"][data-tab="Me"]').click();
+    await expect(page.locator('[data-screen-id="30"]')).toBeVisible();
+    await page.locator('[data-action="open-privacy-sharing"]').click();
+    await expect(page.locator('[data-screen-id="5"]')).toBeVisible();
+    await expect(page.locator('[data-bind="privacy-access-empty"]')).toBeVisible();
+    const privacyText = await page.locator('[data-bind="privacy-access-list"]').innerText();
+    for (const demo of ['Kalbo', 'Badminton', 'Gian']) {
+      expect(privacyText).not.toContain(demo);
+    }
+
+    // Verify creating a share link uses active origin (/shared/:token) and never cnufree.com
+    await page.locator('[data-action="open-share-link-sheet"]').first().click();
+    await page.locator('[data-action="create-share-link"]').click();
+    await expect
+      .poll(() => page.evaluate(() => window.CNUFreeRepo.getState().shareLinks[0]?.url || ''))
+      .toContain('http://127.0.0.1:4173/shared/');
+    const shareUrl = await page.evaluate(() => window.CNUFreeRepo.getState().shareLinks[0]?.url || '');
+    expect(shareUrl).not.toContain('cnufree.com');
+  });
 });

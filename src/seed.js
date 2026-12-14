@@ -701,13 +701,22 @@ export function createSeedState() {
 
 export function createCleanState() {
   const base = createSeedState();
+  const blankPrivacy = {
+    globalAudience: 'friends',
+    personOverrides: {},
+    groupRules: {},
+    accessOverrides: []
+  };
   return {
     ...base,
     dataMode: 'clean',
     user: {
       ...base.user,
-      entries: []
+      entries: [],
+      privacyConfig: { ...blankPrivacy, personOverrides: {}, groupRules: {}, accessOverrides: [] }
     },
+    privacy: { ...blankPrivacy, personOverrides: {}, groupRules: {}, accessOverrides: [] },
+    accessOverrides: [],
     friends: [],
     groups: [],
     incomingRequests: [],
@@ -751,8 +760,21 @@ export function createProductionCleanState() {
       email: '',
       initials: 'CN',
       shortInitial: 'C',
-      entries: []
+      entries: [],
+      privacyConfig: {
+        globalAudience: 'friends',
+        personOverrides: {},
+        groupRules: {},
+        accessOverrides: []
+      }
     },
+    privacy: {
+      globalAudience: 'friends',
+      personOverrides: {},
+      groupRules: {},
+      accessOverrides: []
+    },
+    accessOverrides: [],
     accounts: {},
     shareLinks: [],
     directoryPeople: [],
