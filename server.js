@@ -197,6 +197,142 @@ function parseJsonBody(req, maxBytes = DEFAULT_MAX_BODY_BYTES) {
   });
 }
 
+const OCR_DAY_MAP = {
+  mon: 0, monday: 0, m: 0,
+  tue: 1, tues: 1, tuesday: 1, t: 1,
+  wed: 2, wednesday: 2, w: 2,
+  thu: 3, thur: 3, thurs: 3, thursday: 3, th: 3, r: 3,
+  fri: 4, friday: 4, f: 4,
+  sat: 5, saturday: 5, s: 5,
+  sun: 6, sunday: 6, su: 6
+};
+
+function parseOcrDayToken(val) {
+  if (typeof val === 'number' && Number.isInteger(val) && val >= 0 && val <= 6) {
+    return val;
+  }
+  const str = String(val ?? '').trim().toLowerCase();
+  if (!str) return null;
+  if (/^[0-6]$/.test(str)) return Number(str);
+  return Object.prototype.hasOwnProperty.call(OCR_DAY_MAP, str) ? OCR_DAY_MAP[str] : null;
+}
+
+function parseOcrTimeMinutes(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return Math.round(val);
+  }
+  const str = String(val ?? '').trim();
+  if (!str) return NaN;
+  if (/^\d+(\.\d+)?$/.test(str)) {
+    return Math.round(Number(str));
+  }
+  const m = str.match(/^(\d{1,2}):(\d{2})(?:\s*(am|pm))?$/i);
+  if (!m) return NaN;
+  let hh = Number(m[1]);
+  const mm = Number(m[2]);
+  const meridiem = m[3] ? m[3].toLowerCase() : '';
+  if (mm < 0 || mm > 59) return NaN;
+  if (meridiem === 'pm' && hh < 12) hh += 12;
+  if (meridiem === 'am' && hh === 12) hh = 0;
+  if (hh < 0 || hh > 24) return NaN;
+  return hh * 60 + mm;
+}
+
+export function extractJsonFromGeminiText(rawText) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return null;
+
+  // Strip markdown code fences (e.g. ```json ... ```)
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
+
+  try {
+    return JSON.parse(candidate);
+  } catch (_e) {
+    // Fallback: locate the outermost JSON object or array within surrounding prose
+    const firstObj = candidate.indexOf('{');
+    const lastObj = candidate.lastIndexOf('}');
+    if (firstObj !== -1 && lastObj > firstObj) {
+      try {
+        return JSON.parse(candidate.slice(firstObj, lastObj + 1));
+      } catch (_e2) {}
+    }
+    const firstArr = candidate.indexOf('[');
+    const lastArr = candidate.lastIndexOf(']');
+    if (firstArr !== -1 && lastArr > firstArr) {
+      try {
+        return JSON.parse(candidate.slice(firstArr, lastArr + 1));
+      } catch (_e3) {}
+    }
+    return null;
+  }
+}
+
+function sanitizeUpstreamReason(rawMessage) {
+  const cleaned = String(rawMessage || '')
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[redacted]')
+    .replace(/key=[A-Za-z0-9_-]+/gi, 'key=[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length > 180 ? `${cleaned.slice(0, 177)}...` : cleaned;
+}
+
+function formatGeminiUpstreamError(status, errPayload, model) {
+  const upstreamStatus = String(errPayload?.error?.status || '').toUpperCase();
+  const upstreamMsg = sanitizeUpstreamReason(errPayload?.error?.message || '');
+
+  if (status === 429 || upstreamStatus === 'RESOURCE_EXHAUSTED') {
+    return {
+      httpStatus: 429,
+      code: 'OCR_RATE_LIMITED',
+      error: 'Gemini OCR quota or rate limit reached. Please wait a minute and try again.'
+    };
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    upstreamStatus === 'PERMISSION_DENIED' ||
+    upstreamStatus === 'UNAUTHENTICATED' ||
+    /api[_\s-]?key/i.test(upstreamMsg)
+  ) {
+    return {
+      httpStatus: 502,
+      code: 'OCR_AUTH_ERROR',
+      error: 'Gemini API key was rejected (invalid or restricted GEMINI_API_KEY). Check your server environment configuration.'
+    };
+  }
+  if (status === 404 || upstreamStatus === 'NOT_FOUND') {
+    return {
+      httpStatus: 502,
+      code: 'OCR_MODEL_NOT_FOUND',
+      error: `Configured OCR model "${model}" was not found. Update GEMINI_MODEL to a supported Gemini Vision model.`
+    };
+  }
+  if (status === 400 || upstreamStatus === 'INVALID_ARGUMENT') {
+    return {
+      httpStatus: 422,
+      code: 'OCR_INVALID_INPUT',
+      error: upstreamMsg
+        ? `Gemini could not read this file: ${upstreamMsg}`
+        : 'Gemini rejected this file format or image data. Try a clearer PNG, JPG, or PDF under 3 MB.'
+    };
+  }
+  if (status === 503 || status === 500 || upstreamStatus === 'UNAVAILABLE') {
+    return {
+      httpStatus: 503,
+      code: 'OCR_UPSTREAM_UNAVAILABLE',
+      error: 'Gemini OCR is temporarily overloaded. Please wait a few seconds and try again.'
+    };
+  }
+  return {
+    httpStatus: 502,
+    code: 'OCR_UPSTREAM_ERROR',
+    error: upstreamMsg
+      ? `OCR upstream error (HTTP ${status}): ${upstreamMsg}`
+      : `OCR service failed with HTTP ${status}. Please try again.`
+  };
+}
+
 function normalizeGeminiOcrClasses(rawList) {
   if (!Array.isArray(rawList)) return [];
   const normalized = [];
@@ -206,21 +342,21 @@ function normalizeGeminiOcrClasses(rawList) {
     const rawTitle = String(item.title || '').trim();
     if (!rawTitle) continue;
 
-    const start = Math.round(Number(item.start));
-    const end = Math.round(Number(item.end));
+    const start = parseOcrTimeMinutes(item.start);
+    const end = parseOcrTimeMinutes(item.end);
     if (!Number.isInteger(start) || !Number.isInteger(end)) continue;
     if (start < 0 || end > 1440 || end <= start || end - start < 15) continue;
 
     const rawDays = Array.isArray(item.days)
       ? item.days
-      : typeof item.day === 'number'
+      : item.day !== undefined && item.day !== null
       ? [item.day]
       : [];
     const validDays = Array.from(
       new Set(
         rawDays
-          .map((d) => Number(d))
-          .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+          .map((d) => parseOcrDayToken(d))
+          .filter((d) => d !== null)
       )
     ).sort((a, b) => a - b);
 
@@ -870,10 +1006,12 @@ export async function handleApiRequest(req, res) {
       });
     }
 
-    const rawMime = String(body.mimeType || '').trim().toLowerCase();
+    const rawMimeInput = String(body.mimeType || '').trim().toLowerCase();
+    const rawMime = rawMimeInput === 'image/jpg' ? 'image/jpeg' : rawMimeInput;
     if (!ALLOWED_OCR_MIME_TYPES.has(rawMime)) {
       return sendJson(res, 400, {
         ok: false,
+        code: 'OCR_UNSUPPORTED_MIME',
         error: 'Unsupported file format. Use JPEG, PNG, WebP, HEIC, HEIF, or PDF.'
       });
     }
@@ -883,6 +1021,7 @@ export async function handleApiRequest(req, res) {
     if (!cleanedBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleanedBase64)) {
       return sendJson(res, 400, {
         ok: false,
+        code: 'OCR_INVALID_PAYLOAD',
         error: 'A valid base64-encoded timetable image or PDF is required.'
       });
     }
@@ -891,12 +1030,14 @@ export async function handleApiRequest(req, res) {
     if (decodedSize === 0) {
       return sendJson(res, 400, {
         ok: false,
+        code: 'OCR_EMPTY_PAYLOAD',
         error: 'Uploaded timetable payload is empty.'
       });
     }
     if (decodedSize > OCR_MAX_IMAGE_BYTES) {
       return sendJson(res, 413, {
         ok: false,
+        code: 'OCR_FILE_TOO_LARGE',
         error: 'File exceeds the 10 MB maximum size.'
       });
     }
@@ -905,6 +1046,7 @@ export async function handleApiRequest(req, res) {
     if (!apiKey) {
       return sendJson(res, 503, {
         ok: false,
+        code: 'OCR_NOT_CONFIGURED',
         error: 'OCR service not configured (missing GEMINI_API_KEY)'
       });
     }
@@ -954,6 +1096,7 @@ export async function handleApiRequest(req, res) {
       const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
       return sendJson(res, isTimeout ? 504 : 502, {
         ok: false,
+        code: isTimeout ? 'OCR_TIMEOUT' : 'OCR_NETWORK_ERROR',
         error: isTimeout
           ? 'Timetable OCR timed out. Please try a smaller or clearer file.'
           : 'Could not reach the OCR service. Please try again.'
@@ -961,13 +1104,18 @@ export async function handleApiRequest(req, res) {
     }
 
     if (!geminiRes.ok) {
-      console.error('[ocr] Gemini upstream error, HTTP', geminiRes.status);
-      return sendJson(res, 502, {
+      let errPayload = null;
+      try {
+        errPayload = await geminiRes.json();
+      } catch (_e) {
+        errPayload = null;
+      }
+      const mapped = formatGeminiUpstreamError(geminiRes.status, errPayload, model);
+      console.error('[ocr] Gemini upstream error, HTTP', geminiRes.status, mapped.code);
+      return sendJson(res, mapped.httpStatus, {
         ok: false,
-        error:
-          geminiRes.status === 429
-            ? 'OCR rate limit reached. Please wait a moment and try again.'
-            : 'The OCR service could not process this timetable right now. Please try again.'
+        code: mapped.code,
+        error: mapped.error
       });
     }
 
@@ -977,17 +1125,44 @@ export async function handleApiRequest(req, res) {
     } catch (_e) {
       return sendJson(res, 502, {
         ok: false,
+        code: 'OCR_BAD_RESPONSE',
         error: 'OCR service returned an unreadable response.'
       });
     }
 
-    const parts = geminiPayload?.candidates?.[0]?.content?.parts || [];
-    const rawText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('').trim();
-    let parsedJson = null;
-    try {
-      parsedJson = rawText ? JSON.parse(rawText) : null;
-    } catch (_e) {
-      parsedJson = null;
+    const blockReason = geminiPayload?.promptFeedback?.blockReason;
+    if (blockReason) {
+      return sendJson(res, 422, {
+        ok: false,
+        code: 'OCR_BLOCKED',
+        error: `This file could not be processed by the OCR filter (${blockReason}). Try cropping to only the timetable grid.`
+      });
+    }
+
+    const candidate = geminiPayload?.candidates?.[0] || null;
+    const finishReason = String(candidate?.finishReason || '').toUpperCase();
+    if (finishReason === 'SAFETY' || finishReason === 'RECITATION') {
+      return sendJson(res, 422, {
+        ok: false,
+        code: 'OCR_BLOCKED',
+        error: `OCR output was blocked (${finishReason}). Try cropping closely to only your class schedule.`
+      });
+    }
+
+    const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+    const outputParts = parts.filter((p) => p && !p.thought && typeof p.text === 'string');
+    const rawText = (outputParts.length > 0 ? outputParts : parts)
+      .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+      .join('')
+      .trim();
+
+    const parsedJson = extractJsonFromGeminiText(rawText);
+    if (!parsedJson && finishReason === 'MAX_TOKENS') {
+      return sendJson(res, 422, {
+        ok: false,
+        code: 'OCR_TRUNCATED',
+        error: 'The schedule file was too dense and the OCR response was truncated. Try uploading a single-page screenshot.'
+      });
     }
 
     const rawClasses = Array.isArray(parsedJson)
@@ -1000,7 +1175,10 @@ export async function handleApiRequest(req, res) {
     if (drafts.length === 0) {
       return sendJson(res, 422, {
         ok: false,
-        error: 'No valid classes were detected in this timetable photo. Try a clearer screenshot.'
+        code: parsedJson ? 'OCR_NO_CLASSES' : 'OCR_UNPARSEABLE',
+        error: parsedJson
+          ? 'No valid classes were detected in this timetable photo. Try a clearer screenshot.'
+          : 'The OCR model returned an unexpected format instead of class times. Try a clearer screenshot or PDF.'
       });
     }
 

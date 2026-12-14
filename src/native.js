@@ -313,8 +313,11 @@ export async function shareInviteLink({
    Camera / Photo Library (Section 5: Camera plugin with file input fallback)
    -------------------------------------------------------------------------- */
 export const MAX_OCR_PDF_BYTES = 3 * 1024 * 1024;
+export const MAX_OCR_FILE_BYTES = MAX_OCR_PDF_BYTES;
 export const PDF_TOO_LARGE_ERROR =
   'This PDF is too large (max 3 MB). Export a smaller schedule PDF or upload a screenshot instead.';
+export const IMAGE_TOO_LARGE_ERROR =
+  'This image is too large (max 3 MB). Crop or compress the screenshot and try again.';
 
 function isPdfFile(rawType = '', filename = '') {
   const lower = String(rawType || '').trim().toLowerCase();
@@ -345,8 +348,8 @@ async function readBlobAsBase64(file) {
 
   const pdfSelected = isPdfFile(file.type, file.name);
   const rawSize = typeof file.size === 'number' ? file.size : 0;
-  if (pdfSelected && rawSize > MAX_OCR_PDF_BYTES) {
-    throw new Error(PDF_TOO_LARGE_ERROR);
+  if (rawSize > MAX_OCR_FILE_BYTES) {
+    throw new Error(pdfSelected ? PDF_TOO_LARGE_ERROR : IMAGE_TOO_LARGE_ERROR);
   }
 
   // PDFs bypass any <canvas> raster compression and are read directly as a data URL
@@ -360,8 +363,8 @@ async function readBlobAsBase64(file) {
         const mimeType = normalizeImageMimeType(file.type || headerMime, file.name);
         const isPdf = mimeType === 'application/pdf';
         const decodedBytes = rawSize || Math.floor((base64.length * 3) / 4);
-        if (isPdf && decodedBytes > MAX_OCR_PDF_BYTES) {
-          reject(new Error(PDF_TOO_LARGE_ERROR));
+        if (decodedBytes > MAX_OCR_FILE_BYTES) {
+          reject(new Error(isPdf ? PDF_TOO_LARGE_ERROR : IMAGE_TOO_LARGE_ERROR));
           return;
         }
         resolve({ base64, mimeType, dataUrl, isPdf, fileSize: decodedBytes });

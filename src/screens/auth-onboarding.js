@@ -470,7 +470,7 @@ export function renderOcrErrorScreen(state) {
         <div class="card card-pad" style="text-align:center;">
           <div class="dialog-icon-circle" style="background:var(--amber-soft); color:var(--amber-text);">${ICONS.alert}</div>
           <h1 class="dialog-title">Couldn't read that file</h1>
-          <p class="dialog-copy">${escapeHtml(errorCopy)}</p>
+          <p class="dialog-copy" role="alert" data-bind="ocr-error-message">${escapeHtml(errorCopy)}</p>
 
           <div style="text-align:left; background:var(--app-bg); border-radius:14px; padding:12px 14px; margin-bottom:16px; font-size:12px; color:var(--busy-text);">
             <div style="margin-bottom:4px;">• Include day headers (Mon–Sat) and time column</div>

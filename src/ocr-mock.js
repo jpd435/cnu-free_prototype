@@ -189,22 +189,23 @@ export async function scanTimetableImage({
     };
   }
 
-  const MAX_PDF_BYTES = 3 * 1024 * 1024;
-  if (mimeType === 'application/pdf') {
-    const cleaned = imageBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
-    const estimatedBytes =
-      typeof image?.fileSize === 'number' && image.fileSize > 0
-        ? image.fileSize
-        : Math.floor((cleaned.length * 3) / 4);
-    if (estimatedBytes > MAX_PDF_BYTES) {
-      return {
-        ok: false,
-        cancelled: false,
-        error: 'This PDF is too large (max 3 MB). Export a smaller schedule PDF or upload a screenshot instead.',
-        drafts: [],
-        image
-      };
-    }
+  const MAX_OCR_UPLOAD_BYTES = 3 * 1024 * 1024;
+  const cleaned = imageBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+  const estimatedBytes =
+    typeof image?.fileSize === 'number' && image.fileSize > 0
+      ? image.fileSize
+      : Math.floor((cleaned.length * 3) / 4);
+  if (estimatedBytes > MAX_OCR_UPLOAD_BYTES) {
+    return {
+      ok: false,
+      cancelled: false,
+      error:
+        mimeType === 'application/pdf'
+          ? 'This PDF is too large (max 3 MB). Export a smaller schedule PDF or upload a screenshot instead.'
+          : 'This image is too large (max 3 MB). Crop or compress the screenshot and try again.',
+      drafts: [],
+      image
+    };
   }
 
   const controller = new AbortController();
@@ -254,10 +255,21 @@ export async function scanTimetableImage({
     }
 
     if (!response.ok || !data?.ok) {
+      let fallbackError = `Could not read timetable file (HTTP ${response.status}).`;
+      if (response.status === 401) {
+        fallbackError = 'Your session expired. Sign in again to import your timetable.';
+      } else if (response.status === 413) {
+        fallbackError = 'This file is too large for upload (max 3 MB). Try a smaller screenshot or PDF.';
+      } else if (response.status === 504) {
+        fallbackError = 'Timetable OCR timed out. Please try a smaller or clearer file.';
+      } else if (response.status === 503) {
+        fallbackError = 'OCR service is temporarily unavailable. Please try again in a moment.';
+      }
       return {
         ok: false,
         cancelled: false,
-        error: data?.error || `Could not read timetable photo (HTTP ${response.status}).`,
+        code: data?.code || `HTTP_${response.status}`,
+        error: data?.error || fallbackError,
         drafts: [],
         image
       };

@@ -35,7 +35,7 @@ import { overlap } from '../src/overlap.js';
 import { validateClassEntry, validateUsername, validateAuthForm, validateGroupName, validateProposalInput, validateShareLinkConfig, validateAccessRuleInput } from '../src/validators.js';
 import { repo, selectFriendsAvailability, generateSecureToken, STORAGE_KEY, THEME_STORAGE_KEY, loadThemeMode } from '../src/store.js';
 import { storageBridge } from '../src/native.js';
-import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase } from '../server.js';
+import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase, extractJsonFromGeminiText } from '../server.js';
 import { createDatabaseClient, createLocalFileAdapter, normalizePostgresConnectionConfig } from '../db/client.js';
 import { buildSeedRecords, seedDatabaseIfEmpty, hashPassword, hashLegacySha256, verifyPassword } from '../db/init.js';
 import vercelApiHandler from '../api/[...route].js';
@@ -2820,6 +2820,190 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       // Reset back to light so subsequent tests are unaffected
       repo.dispatch('SET_THEME_MODE', { themeMode: 'light' });
       expect(loadThemeMode()).toBe('light');
+    });
+  });
+
+  describe('OCR hardening — fenced JSON, thought-part filtering, and specific error reporting', () => {
+    it('extractJsonFromGeminiText parses markdown-fenced and prose-wrapped JSON cleanly', () => {
+      expect(extractJsonFromGeminiText('```json\n{"classes":[{"title":"ITEC307"}]}\n```')).toEqual({
+        classes: [{ title: 'ITEC307' }]
+      });
+      expect(extractJsonFromGeminiText('Here is the schedule:\n{"classes":[{"title":"MATH101"}]}\nDone.')).toEqual({
+        classes: [{ title: 'MATH101' }]
+      });
+      expect(extractJsonFromGeminiText('not json at all')).toBeNull();
+    });
+
+    it('POST /api/ocr/import filters thinking parts, parses fenced JSON + string day/time, and returns specific Gemini errors', async () => {
+      await resetDatabase();
+      const mockReqRes = (method, url, body = null, extraHeaders = {}) => {
+        const rawBody = body ? JSON.stringify(body) : '';
+        const req = {
+          method,
+          url,
+          headers: { host: 'localhost:3000', ...extraHeaders },
+          [Symbol.asyncIterator]: async function* () {
+            if (rawBody) yield Buffer.from(rawBody, 'utf8');
+          },
+          on(ev, cb) {
+            if (ev === 'data' && rawBody) cb(Buffer.from(rawBody, 'utf8'));
+            if (ev === 'end') cb();
+          }
+        };
+        let status = 200;
+        let raw = '';
+        const res = {
+          writeHead(code) { status = code; },
+          end(chunk) { raw = chunk ? String(chunk) : ''; },
+          getStatus() { return status; },
+          getBody() { return raw ? JSON.parse(raw) : null; }
+        };
+        return { req, res };
+      };
+
+      // Register a user to obtain a valid Bearer token
+      const reg = mockReqRes('POST', '/api/auth/register', {
+        firstName: 'Ocr',
+        lastName: 'Tester',
+        username: 'ocrtester99',
+        password: 'Password123!'
+      });
+      await handleApiRequest(reg.req, reg.res);
+      expect(reg.res.getStatus()).toBe(201);
+      const authHeader = { authorization: `Bearer ${reg.res.getBody().token}` };
+
+      const prevKey = process.env.GEMINI_API_KEY;
+      const prevModel = process.env.GEMINI_MODEL;
+      const origFetch = globalThis.fetch;
+      const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+      try {
+        process.env.GEMINI_API_KEY = 'AIzaSyFakeKeyForUnitTest123456';
+        process.env.GEMINI_MODEL = 'gemini-2.5-flash';
+
+        // 1. Thinking part + markdown-fenced JSON + string days/times
+        globalThis.fetch = async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [
+              {
+                finishReason: 'STOP',
+                content: {
+                  parts: [
+                    { thought: true, text: 'Let me analyze this timetable grid carefully...' },
+                    {
+                      text: '```json\n{"classes":[{"title":"ITEC307","detail":"ZT33Am","days":["Mon","Wed"],"start":"9:00 AM","end":"10:30 AM","needsReview":false}]}\n```'
+                    }
+                  ]
+                }
+              }
+            ]
+          })
+        });
+
+        const okCall = mockReqRes(
+          'POST',
+          '/api/ocr/import',
+          { mimeType: 'image/jpg', imageBase64: tinyPngB64 },
+          authHeader
+        );
+        await handleApiRequest(okCall.req, okCall.res);
+        expect(okCall.res.getStatus()).toBe(200);
+        expect(okCall.res.getBody().drafts).toHaveLength(1);
+        expect(okCall.res.getBody().drafts[0]).toMatchObject({
+          short: 'ITEC307',
+          detail: 'ZT33Am',
+          days: [0, 2],
+          start: 540,
+          end: 630
+        });
+
+        // 2. Gemini 403 invalid API key -> specific OCR_AUTH_ERROR without leaking key
+        globalThis.fetch = async () => ({
+          ok: false,
+          status: 403,
+          json: async () => ({
+            error: {
+              code: 403,
+              status: 'PERMISSION_DENIED',
+              message: 'API key not valid: AIzaSyFakeKeyForUnitTest123456'
+            }
+          })
+        });
+        const authErrCall = mockReqRes(
+          'POST',
+          '/api/ocr/import',
+          { mimeType: 'image/png', imageBase64: tinyPngB64 },
+          authHeader
+        );
+        await handleApiRequest(authErrCall.req, authErrCall.res);
+        expect(authErrCall.res.getStatus()).toBe(502);
+        expect(authErrCall.res.getBody().code).toBe('OCR_AUTH_ERROR');
+        expect(authErrCall.res.getBody().error).toContain('GEMINI_API_KEY');
+        expect(authErrCall.res.getBody().error).not.toContain('AIzaSyFakeKeyForUnitTest123456');
+
+        // 3. Gemini 404 model not found -> specific OCR_MODEL_NOT_FOUND
+        globalThis.fetch = async () => ({
+          ok: false,
+          status: 404,
+          json: async () => ({
+            error: { code: 404, status: 'NOT_FOUND', message: 'models/gemini-2.5-flash is not found' }
+          })
+        });
+        const modelErrCall = mockReqRes(
+          'POST',
+          '/api/ocr/import',
+          { mimeType: 'image/png', imageBase64: tinyPngB64 },
+          authHeader
+        );
+        await handleApiRequest(modelErrCall.req, modelErrCall.res);
+        expect(modelErrCall.res.getStatus()).toBe(502);
+        expect(modelErrCall.res.getBody().code).toBe('OCR_MODEL_NOT_FOUND');
+        expect(modelErrCall.res.getBody().error).toContain('gemini-2.5-flash');
+
+        // 4. Gemini 429 quota -> 429 OCR_RATE_LIMITED
+        globalThis.fetch = async () => ({
+          ok: false,
+          status: 429,
+          json: async () => ({
+            error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded' }
+          })
+        });
+        const quotaCall = mockReqRes(
+          'POST',
+          '/api/ocr/import',
+          { mimeType: 'image/png', imageBase64: tinyPngB64 },
+          authHeader
+        );
+        await handleApiRequest(quotaCall.req, quotaCall.res);
+        expect(quotaCall.res.getStatus()).toBe(429);
+        expect(quotaCall.res.getBody().code).toBe('OCR_RATE_LIMITED');
+
+        // 5. Client-side scanTimetableImage rejects >3MB image and maps HTTP 413 cleanly
+        const hugeImg = await scanTimetableImage({
+          image: { base64: tinyPngB64, mimeType: 'image/png', fileSize: 4 * 1024 * 1024 }
+        });
+        expect(hugeImg.ok).toBe(false);
+        expect(hugeImg.error).toContain('max 3 MB');
+
+        globalThis.fetch = async () => ({
+          ok: false,
+          status: 413,
+          json: async () => { throw new Error('not json'); }
+        });
+        const nonJson413 = await scanTimetableImage({
+          image: { base64: tinyPngB64, mimeType: 'image/png', fileSize: 1024 }
+        });
+        expect(nonJson413.ok).toBe(false);
+        expect(nonJson413.error).toContain('too large');
+      } finally {
+        globalThis.fetch = origFetch;
+        if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+        else process.env.GEMINI_API_KEY = prevKey;
+        if (prevModel === undefined) delete process.env.GEMINI_MODEL;
+        else process.env.GEMINI_MODEL = prevModel;
+      }
     });
   });
 });

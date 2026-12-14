@@ -611,4 +611,71 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   });
+
+  test('12. Timetable OCR surfaces specific server error details and imports valid schedules into review', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/?inspector=1');
+    await page.evaluate(() => window.navigateToScreen('28'));
+
+    // 1. Mock a specific OCR error from /api/ocr/import and verify Screen 25 displays it verbatim
+    await page.route('**/api/ocr/import', async (route) => {
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: false,
+          code: 'OCR_MODEL_NOT_FOUND',
+          error: 'Configured OCR model "gemini-bad" was not found. Update GEMINI_MODEL to a supported Gemini Vision model.'
+        })
+      });
+    });
+
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64'
+    );
+    const chooserPromise1 = page.waitForEvent('filechooser');
+    await page.locator('[data-action="pick-timetable-photo"]').first().click();
+    const chooser1 = await chooserPromise1;
+    await chooser1.setFiles({ name: 'schedule.png', mimeType: 'image/png', buffer: tinyPng });
+
+    await expect(page.locator('[data-screen-id="25"]')).toBeVisible();
+    await expect(page.locator('[data-bind="ocr-error-message"]')).toContainText('Configured OCR model "gemini-bad" was not found');
+    await expect(page.locator('[data-bind="ocr-error-message"]')).not.toContainText('could not process this timetable right now');
+
+    // 2. Now mock a valid OCR response and verify Screen 4 review displays parsed classes
+    await page.unroute('**/api/ocr/import');
+    await page.route('**/api/ocr/import', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          drafts: [
+            {
+              id: 'ocr-1',
+              title: 'ITEC307 (ZT33Am)',
+              short: 'ITEC307',
+              detail: 'ZT33Am',
+              days: [0, 2],
+              start: 540,
+              end: 630,
+              needsReview: false
+            }
+          ]
+        })
+      });
+    });
+
+    await page.locator('[data-action="retake-timetable-photo"]').click();
+    await expect(page.locator('[data-screen-id="28"]')).toBeVisible();
+    const chooserPromise2 = page.waitForEvent('filechooser');
+    await page.locator('[data-action="pick-timetable-photo"]').first().click();
+    const chooser2 = await chooserPromise2;
+    await chooser2.setFiles({ name: 'schedule.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF') });
+
+    await expect(page.locator('[data-screen-id="4"]')).toBeVisible();
+    await expect(page.locator('#phoneFrame')).toContainText('ITEC307');
+    await expect(page.locator('#phoneFrame')).toContainText('ZT33Am');
+  });
 });
