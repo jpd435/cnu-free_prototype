@@ -107,6 +107,10 @@ Apply these rules whenever working in this repository:
 - Lock mobile frame (`390×844` desktop stage / `100vw × 100dvh` native/mobile fullscreen), V2 color tokens (`#0B1B16` ink, `#6CF2A2` mint, `#EEF1EF` surface), and self-hosted fonts (`Bricolage Grotesque` + `Manrope`).
 - Never use emojis or `<img>` elements anywhere in rendered screens; use `src/ui/icons.js` inline SVGs and `src/ui/avatar.js` initial circles.
 
+### Design-Token & Visual Cohesion Rules (`src/styles.css`)
+- **Reuse `:root` CSS custom properties** in `src/styles.css` (`--app-bg`, `--card-bg`, `--ink`, `--muted`, `--secondary-text`, `--free-bright`, `--free-soft`, `--free-outline`, `--free-soft-text`, `--busy-pill`, `--busy-text`, `--amber`, `--amber-soft`, `--amber-pill`, `--amber-text`, `--danger`, `--danger-soft`, `--divider`, `--card-shadow`, `--font-display`, `--font-sans`); avoid ad-hoc hex colors or external font CDNs.
+- **Preserve component geometry & mobile ergonomics:** `22px` card radius, `28px` sheet radius, `26px` dialog radius, `14px` input/picker radius, `>= 16px` input font size (iOS anti-zoom), `>= 44×44px` touch targets, `env(safe-area-inset-*)` + `--keyboard-offset` scroll clearance, inline SVGs from `src/ui/icons.js` only (zero `<img>`, zero emojis), and `prefers-reduced-motion` support.
+
 ---
 
 ## 6. Quick Task Shorthands & Built-In Checkpoints

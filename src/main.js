@@ -1589,7 +1589,14 @@ function bindAppEvents(phoneFrame) {
       case 'pick-timetable-photo': {
         const source = actionEl.getAttribute('data-source') || 'PROMPT';
         const picked = await pickTimetablePhoto(source);
-        if (!picked || picked.cancelled || !picked.ok) return;
+        if (!picked || picked.cancelled) return;
+        if (!picked.ok) {
+          const msg = picked.error || 'Could not read selected timetable file.';
+          repo.dispatch('SET_UI', { ocrError: msg });
+          showToast(msg);
+          renderCurrentScreen();
+          return;
+        }
         startOcrScanFlow(picked);
         break;
       }

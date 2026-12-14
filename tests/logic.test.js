@@ -2286,5 +2286,128 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         expect(envExample).toMatch(new RegExp(`^${key}=`, 'm'));
       }
     });
+
+    it('PDF Timetable OCR Support — accepts application/pdf on /api/ocr/import, rejects unsupported MIMEs, enforces 3 MB PDF cap, and renders inline-SVG PDF badge', async () => {
+      resetDatabase();
+      repo.resetToSeed();
+      const samplePdfBase64 = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF').toString('base64');
+      const prevKey = process.env.GEMINI_API_KEY;
+      const prevModel = process.env.GEMINI_MODEL;
+      const origFetch = globalThis.fetch;
+
+      try {
+        // 1. Backend rejects unsupported MIME types (text/plain, application/zip) with 400
+        for (const badMime of ['text/plain', 'application/zip']) {
+          const { req, res } = createMockReqRes({
+            method: 'POST',
+            url: '/api/ocr/import',
+            body: { imageBase64: samplePdfBase64, mimeType: badMime }
+          });
+          await handleApiRequest(req, res);
+          expect(res.getStatus()).toBe(400);
+          expect(res.getBody().ok).toBe(false);
+        }
+
+        // 2. Backend accepts application/pdf, forwards mimeType + multi-page PDF prompt to Gemini, and returns normalized drafts
+        process.env.GEMINI_API_KEY = 'test-gemini-pdf-key';
+        process.env.GEMINI_MODEL = 'gemini-2.5-flash';
+        let capturedPayload = null;
+        globalThis.fetch = async (_url, init) => {
+          capturedPayload = JSON.parse(init.body);
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          classes: [
+                            {
+                              title: 'CS302 Automata Theory',
+                              detail: 'Room 402',
+                              days: [1, 3],
+                              start: 600,
+                              end: 690,
+                              needsReview: false
+                            },
+                            {
+                              title: 'IT401 Capstone Seminar',
+                              detail: 'Aud 1',
+                              days: [5],
+                              start: 840,
+                              end: 960,
+                              needsReview: false
+                            }
+                          ]
+                        })
+                      }
+                    ]
+                  }
+                }
+              ]
+            })
+          };
+        };
+
+        const { req: pdfReq, res: pdfRes } = createMockReqRes({
+          method: 'POST',
+          url: '/api/ocr/import',
+          body: { imageBase64: samplePdfBase64, mimeType: 'application/pdf' }
+        });
+        await handleApiRequest(pdfReq, pdfRes);
+        expect(pdfRes.getStatus()).toBe(200);
+        expect(pdfRes.getBody().ok).toBe(true);
+        expect(pdfRes.getBody().drafts).toHaveLength(2);
+        expect(capturedPayload.contents[0].parts[0].text).toContain('all pages');
+        expect(capturedPayload.contents[0].parts[1].inlineData).toEqual({
+          mimeType: 'application/pdf',
+          data: samplePdfBase64
+        });
+
+        // 3. Frontend pickTimetablePhoto reads PDF directly as application/pdf and rejects > 3 MB raw PDFs
+        const smallPdf = new Blob(['%PDF-1.4\nCNU Schedule'], { type: 'application/pdf' });
+        smallPdf.name = 'cnu_sem1_schedule.pdf';
+        const pickedPdf = await pickTimetablePhoto('PHOTOS', { testFile: smallPdf });
+        expect(pickedPdf.ok).toBe(true);
+        expect(pickedPdf.mimeType).toBe('application/pdf');
+        expect(pickedPdf.isPdf).toBe(true);
+        expect(pickedPdf.base64).toBe(Buffer.from('%PDF-1.4\nCNU Schedule').toString('base64'));
+
+        const oversizedPdf = new Blob([new Uint8Array(3 * 1024 * 1024 + 1024)], {
+          type: 'application/pdf'
+        });
+        oversizedPdf.name = 'huge_schedule.pdf';
+        const pickedTooLarge = await pickTimetablePhoto('PHOTOS', { testFile: oversizedPdf });
+        expect(pickedTooLarge.ok).toBe(false);
+        expect(pickedTooLarge.cancelled).toBe(false);
+        expect(pickedTooLarge.error).toContain('3 MB');
+
+        // 4. Screens 28, 24, and 4 accept PDFs and render the PDF file badge with inline SVG and zero <img>
+        repo.dispatch('SET_UI', { importedTimetablePhoto: pickedPdf, ocrError: null });
+        repo.dispatch('SET_OCR_DRAFTS', { drafts: pdfRes.getBody().drafts });
+        const st = repo.getState();
+
+        const html28 = renderBaseScreenContent('28', st);
+        const html24 = renderBaseScreenContent('24', st);
+        const html4 = renderBaseScreenContent('4', st);
+
+        expect(html28).toContain('accept="image/*,application/pdf,.pdf"');
+        for (const html of [html28, html24, html4]) {
+          expect(html).toContain('pdf-file-badge');
+          expect(html).toContain('cnu_sem1_schedule.pdf');
+          expect(html).toContain('<svg');
+          expect(html).not.toContain('<img');
+        }
+      } finally {
+        globalThis.fetch = origFetch;
+        if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+        else process.env.GEMINI_API_KEY = prevKey;
+        if (prevModel === undefined) delete process.env.GEMINI_MODEL;
+        else process.env.GEMINI_MODEL = prevModel;
+      }
+    });
   });
 });

@@ -302,8 +302,20 @@ export async function shareInviteLink({
 /* --------------------------------------------------------------------------
    Camera / Photo Library (Section 5: Camera plugin with file input fallback)
    -------------------------------------------------------------------------- */
+export const MAX_OCR_PDF_BYTES = 3 * 1024 * 1024;
+export const PDF_TOO_LARGE_ERROR =
+  'This PDF is too large (max 3 MB). Export a smaller schedule PDF or upload a screenshot instead.';
+
+function isPdfFile(rawType = '', filename = '') {
+  const lower = String(rawType || '').trim().toLowerCase();
+  if (lower === 'application/pdf') return true;
+  const ext = String(filename || '').split('.').pop()?.toLowerCase() || '';
+  return ext === 'pdf';
+}
+
 function normalizeImageMimeType(rawType, filename = '') {
   const lower = String(rawType || '').trim().toLowerCase();
+  if (isPdfFile(lower, filename)) return 'application/pdf';
   if (lower === 'image/jpg') return 'image/jpeg';
   if (['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'].includes(lower)) {
     return lower;
@@ -318,9 +330,16 @@ function normalizeImageMimeType(rawType, filename = '') {
 
 async function readBlobAsBase64(file) {
   if (!file) {
-    return { base64: '', mimeType: 'image/jpeg', dataUrl: '' };
+    return { base64: '', mimeType: 'image/jpeg', dataUrl: '', isPdf: false, fileSize: 0 };
   }
 
+  const pdfSelected = isPdfFile(file.type, file.name);
+  const rawSize = typeof file.size === 'number' ? file.size : 0;
+  if (pdfSelected && rawSize > MAX_OCR_PDF_BYTES) {
+    throw new Error(PDF_TOO_LARGE_ERROR);
+  }
+
+  // PDFs bypass any <canvas> raster compression and are read directly as a data URL
   if (typeof FileReader !== 'undefined') {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -329,18 +348,31 @@ async function readBlobAsBase64(file) {
         const headerMime = dataUrl.match(/^data:([^;]+);base64,/i)?.[1] || '';
         const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
         const mimeType = normalizeImageMimeType(file.type || headerMime, file.name);
-        resolve({ base64, mimeType, dataUrl });
+        const isPdf = mimeType === 'application/pdf';
+        const decodedBytes = rawSize || Math.floor((base64.length * 3) / 4);
+        if (isPdf && decodedBytes > MAX_OCR_PDF_BYTES) {
+          reject(new Error(PDF_TOO_LARGE_ERROR));
+          return;
+        }
+        resolve({ base64, mimeType, dataUrl, isPdf, fileSize: decodedBytes });
       };
-      reader.onerror = () => reject(new Error('Could not read selected image file'));
+      reader.onerror = () =>
+        reject(new Error(pdfSelected ? 'Could not read selected PDF file' : 'Could not read selected image file'));
       reader.readAsDataURL(file);
     });
   }
 
   // Fallback for Node/Vitest environments where FileReader is unavailable
   const mimeType = normalizeImageMimeType(file.type, file.name);
+  const isPdf = mimeType === 'application/pdf';
   let base64 = '';
+  let byteLength = rawSize;
   if (typeof file.arrayBuffer === 'function') {
     const ab = await file.arrayBuffer();
+    byteLength = ab.byteLength;
+    if (isPdf && byteLength > MAX_OCR_PDF_BYTES) {
+      throw new Error(PDF_TOO_LARGE_ERROR);
+    }
     if (typeof Buffer !== 'undefined') {
       base64 = Buffer.from(ab).toString('base64');
     } else if (typeof btoa === 'function') {
@@ -353,7 +385,7 @@ async function readBlobAsBase64(file) {
     }
   }
   const dataUrl = base64 ? `data:${mimeType};base64,${base64}` : '';
-  return { base64, mimeType, dataUrl };
+  return { base64, mimeType, dataUrl, isPdf, fileSize: byteLength };
 }
 
 export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
@@ -368,19 +400,29 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
     } catch (_e) {
       objectUrl = `blob://mock-${file.name || 'timetable.png'}`;
     }
-    const { base64, mimeType, dataUrl } = await readBlobAsBase64(file);
-    const previewUrl = objectUrl || dataUrl || `file://${file.name || 'timetable.png'}`;
-    return {
-      ok: true,
-      cancelled: false,
-      file,
-      filename: file.name || 'timetable.png',
-      base64,
-      mimeType,
-      previewUrl,
-      uri: previewUrl,
-      objectUrl
-    };
+    try {
+      const { base64, mimeType, dataUrl, isPdf, fileSize } = await readBlobAsBase64(file);
+      const previewUrl = objectUrl || dataUrl || `file://${file.name || (isPdf ? 'timetable.pdf' : 'timetable.png')}`;
+      return {
+        ok: true,
+        cancelled: false,
+        file,
+        filename: file.name || (isPdf ? 'timetable.pdf' : 'timetable.png'),
+        base64,
+        mimeType,
+        isPdf,
+        fileSize,
+        previewUrl,
+        uri: previewUrl,
+        objectUrl
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        cancelled: false,
+        error: err?.message || 'Could not read selected timetable file'
+      };
+    }
   }
 
   try {
@@ -401,6 +443,8 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
         cancelled: false,
         base64,
         mimeType,
+        isPdf: false,
+        fileSize: Math.floor((base64.length * 3) / 4),
         previewUrl,
         uri: previewUrl || photo?.webPath || `native://timetable.${format}`,
         filename: `timetable.${format === 'jpeg' ? 'jpg' : format}`,
@@ -414,12 +458,12 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
     }
   }
 
-  // Browser file picker fallback
+  // Browser file picker fallback (supports images + PDF schedules)
   if (typeof document !== 'undefined') {
     return new Promise((resolve) => {
       const input = document.createElement('input');
       input.type = 'file';
-      input.accept = 'image/*';
+      input.accept = 'image/*,application/pdf,.pdf';
       input.style.display = 'none';
       document.body.appendChild(input);
 
@@ -451,7 +495,7 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
             ? URL.createObjectURL(file)
             : '';
         try {
-          const { base64, mimeType, dataUrl } = await readBlobAsBase64(file);
+          const { base64, mimeType, dataUrl, isPdf, fileSize } = await readBlobAsBase64(file);
           const previewUrl = objectUrl || dataUrl || `file://${file.name}`;
           finish({
             ok: true,
@@ -460,6 +504,8 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
             filename: file.name,
             base64,
             mimeType,
+            isPdf,
+            fileSize,
             previewUrl,
             uri: previewUrl,
             objectUrl
@@ -468,7 +514,7 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
           finish({
             ok: false,
             cancelled: false,
-            error: err?.message || 'Could not read selected image file'
+            error: err?.message || 'Could not read selected timetable file'
           });
         }
       });

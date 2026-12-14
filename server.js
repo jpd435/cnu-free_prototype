@@ -98,7 +98,8 @@ const ALLOWED_OCR_MIME_TYPES = new Set([
   'image/png',
   'image/webp',
   'image/heic',
-  'image/heif'
+  'image/heif',
+  'application/pdf'
 ]);
 
 const GEMINI_OCR_RESPONSE_SCHEMA = {
@@ -745,7 +746,7 @@ export async function handleApiRequest(req, res) {
     if (!ALLOWED_OCR_MIME_TYPES.has(rawMime)) {
       return sendJson(res, 400, {
         ok: false,
-        error: 'Unsupported image format. Use JPEG, PNG, WebP, HEIC, or HEIF.'
+        error: 'Unsupported file format. Use JPEG, PNG, WebP, HEIC, HEIF, or PDF.'
       });
     }
 
@@ -754,7 +755,7 @@ export async function handleApiRequest(req, res) {
     if (!cleanedBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleanedBase64)) {
       return sendJson(res, 400, {
         ok: false,
-        error: 'A valid base64-encoded timetable image is required.'
+        error: 'A valid base64-encoded timetable image or PDF is required.'
       });
     }
 
@@ -762,13 +763,13 @@ export async function handleApiRequest(req, res) {
     if (decodedSize === 0) {
       return sendJson(res, 400, {
         ok: false,
-        error: 'Image payload is empty.'
+        error: 'Uploaded timetable payload is empty.'
       });
     }
     if (decodedSize > OCR_MAX_IMAGE_BYTES) {
       return sendJson(res, 413, {
         ok: false,
-        error: 'Image exceeds the 10 MB maximum size.'
+        error: 'File exceeds the 10 MB maximum size.'
       });
     }
 
@@ -799,7 +800,7 @@ export async function handleApiRequest(req, res) {
               parts: [
                 {
                   text:
-                    'Extract every class or scheduled activity block visible in this university timetable image. ' +
+                    'Extract every class or scheduled activity block visible in this university timetable image or across all pages of this uploaded schedule PDF. ' +
                     'Return JSON with a "classes" array matching the schema. ' +
                     'Use days as integers 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun. ' +
                     'Use start and end as integer minutes since midnight (e.g. 540 for 9:00 AM, 630 for 10:30 AM, 810 for 1:30 PM). ' +
@@ -826,7 +827,7 @@ export async function handleApiRequest(req, res) {
       return sendJson(res, isTimeout ? 504 : 502, {
         ok: false,
         error: isTimeout
-          ? 'Timetable OCR timed out. Please try a smaller or clearer image.'
+          ? 'Timetable OCR timed out. Please try a smaller or clearer file.'
           : 'Could not reach the OCR service. Please try again.'
       });
     }

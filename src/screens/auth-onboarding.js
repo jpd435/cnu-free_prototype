@@ -300,30 +300,65 @@ export function renderAuthScreen(state) {
   `;
 }
 
+function formatUploadFileSize(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderPdfFileBadge(fileInfo) {
+  const isPdf =
+    Boolean(fileInfo?.isPdf) ||
+    String(fileInfo?.mimeType || '').toLowerCase() === 'application/pdf' ||
+    String(fileInfo?.filename || '').toLowerCase().endsWith('.pdf');
+  if (!isPdf) return '';
+  const name = fileInfo?.filename || 'schedule.pdf';
+  const sizeLabel = formatUploadFileSize(fileInfo?.fileSize);
+  const sub = sizeLabel ? `PDF document · ${sizeLabel}` : 'PDF document · All pages';
+  return `
+    <div class="pdf-file-badge" data-testid="ocr-pdf-badge">
+      <div class="pdf-file-badge-icon">${ICONS.fileText}</div>
+      <div class="pdf-file-badge-meta">
+        <div class="pdf-file-badge-name">${escapeHtml(name)}</div>
+        <div class="pdf-file-badge-sub">${escapeHtml(sub)}</div>
+      </div>
+      <span class="pdf-file-badge-pill">PDF</span>
+    </div>
+  `;
+}
+
 /**
- * Screen 28: Import Your Timetable (Upload / Camera) (Section 6.2)
+ * Screen 28: Import Your Timetable (Upload / Camera / PDF) (Section 6.2)
  */
-export function renderImportUploadScreen() {
+export function renderImportUploadScreen(state = {}) {
+  const inlineError = state?.ui?.ocrError || '';
+  const pdfBadge = renderPdfFileBadge(state?.ui?.importedTimetablePhoto);
+
   return `
     <div class="screen-scroll no-nav" data-screen-id="28">
       <div class="top-bar">
         <button type="button" class="back-btn" data-action="cancel-import-upload">Cancel</button>
-        <span style="font-size:12px; font-weight:800; color:#5A6862;">STEP 1 OF 2</span>
+        <span style="font-size:12px; font-weight:800; color:var(--muted);">STEP 1 OF 2</span>
       </div>
 
       <div style="padding:0 16px 12px;">
         <h1 class="display-xl">Import your timetable</h1>
-        <p class="body-copy">Upload a screenshot or photo of your class schedule. We'll turn it into your week in seconds.</p>
+        <p class="body-copy">Upload a screenshot, photo, or PDF of your class schedule. We'll turn it into your week in seconds.</p>
       </div>
 
       <div class="stack-gap">
         <input
           id="timetable-file-input"
           type="file"
-          accept="image/*"
+          accept="image/*,application/pdf,.pdf"
           style="display:none;"
           data-field="timetable-file-input"
         />
+
+        ${inlineError ? `<div class="auth-inline-error" role="alert">${escapeHtml(inlineError)}</div>` : ''}
+        ${pdfBadge}
 
         <button
           type="button"
@@ -332,13 +367,13 @@ export function renderImportUploadScreen() {
           data-action="pick-timetable-photo"
           data-source="PROMPT"
         >
-          <div class="avatar avatar-lg av-mint" style="margin:0 auto 12px; color:#073D22;">${ICONS.camera}</div>
-          <div style="font-family:var(--font-display); font-size:18px; font-weight:800; margin-bottom:4px;">Add a photo of your timetable</div>
-          <div class="row-sub" style="margin-bottom:14px;">Screenshots from your student portal work best · PNG or JPG</div>
+          <div class="avatar avatar-lg av-mint" style="margin:0 auto 12px; color:var(--free-bright-text);">${ICONS.camera}</div>
+          <div style="font-family:var(--font-display); font-size:18px; font-weight:800; margin-bottom:4px;">Add a photo or PDF of your timetable</div>
+          <div class="row-sub" style="margin-bottom:14px;">Portal screenshots or schedule PDFs work best · PNG, JPG, or PDF (max 3 MB)</div>
           <div style="display:flex; justify-content:center; gap:6px; flex-wrap:wrap;">
-            <span class="chip" style="min-height:28px; font-size:11px; background:#EEF1EF;">Course code</span>
-            <span class="chip" style="min-height:28px; font-size:11px; background:#EEF1EF;">Days &amp; times</span>
-            <span class="chip" style="min-height:28px; font-size:11px; background:#EEF1EF;">Room</span>
+            <span class="chip" style="min-height:28px; font-size:11px; background:var(--app-bg);">Course code</span>
+            <span class="chip" style="min-height:28px; font-size:11px; background:var(--app-bg);">Days &amp; times</span>
+            <span class="chip" style="min-height:28px; font-size:11px; background:var(--app-bg);">Room</span>
           </div>
         </button>
 
@@ -353,17 +388,17 @@ export function renderImportUploadScreen() {
           <button
             type="button"
             class="btn-secondary"
-            style="background:#FFF; border:1.5px solid #D5DDD8; border-radius:999px; gap:8px; font-size:13px;"
+            style="background:var(--card-bg); border:1.5px solid var(--divider); border-radius:999px; gap:8px; font-size:13px;"
             data-action="pick-timetable-photo"
             data-source="PHOTOS"
-          >${ICONS.image} Choose from library</button>
+          >${ICONS.fileText} Choose file</button>
         </div>
 
         <div class="card card-pad" style="padding:14px 16px;">
           <div class="eyebrow" style="margin-bottom:8px;">FOR BEST RESULTS</div>
-          <div style="display:flex; flex-direction:column; gap:8px; font-size:13px; color:#3E4B45; font-weight:600;">
-            <div style="display:flex; align-items:center; gap:8px;"><span style="color:#1FB86B;">${ICONS.check}</span> Crop so Monday–Saturday and all hours fit in frame</div>
-            <div style="display:flex; align-items:center; gap:8px;"><span style="color:#1FB86B;">${ICONS.check}</span> You'll review every class before anything is saved</div>
+          <div style="display:flex; flex-direction:column; gap:8px; font-size:13px; color:var(--busy-text); font-weight:600;">
+            <div style="display:flex; align-items:center; gap:8px;"><span style="color:var(--free-outline);">${ICONS.check}</span> Crop so Monday–Saturday and all hours fit, or upload your PDF directly</div>
+            <div style="display:flex; align-items:center; gap:8px;"><span style="color:var(--free-outline);">${ICONS.check}</span> You'll review every class before anything is saved</div>
           </div>
         </div>
       </div>
@@ -376,7 +411,8 @@ export function renderImportUploadScreen() {
  */
 export function renderOcrLoadingScreen(state) {
   const photo = state?.ui?.importedTimetablePhoto;
-  const targetDesc = photo?.filename ? `"${escapeHtml(photo.filename)}"` : 'your timetable photo';
+  const pdfBadge = renderPdfFileBadge(photo);
+  const targetDesc = photo?.filename ? `"${escapeHtml(photo.filename)}"` : 'your timetable file';
 
   return `
     <div class="screen-scroll no-nav" data-screen-id="24">
@@ -390,19 +426,20 @@ export function renderOcrLoadingScreen(state) {
       </div>
 
       <div class="stack-gap">
+        ${pdfBadge}
         <div class="scan-card">
           <div class="scan-line"></div>
           <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; opacity:0.65;" aria-hidden="true">
-            <div style="height:44px; background:rgba(108,242,162,0.22); border:1px solid #6CF2A2; border-radius:10px; padding:6px; font-size:10px; color:#6CF2A2; font-weight:700;">MON</div>
+            <div style="height:44px; background:rgba(108,242,162,0.22); border:1px solid var(--free-bright); border-radius:10px; padding:6px; font-size:10px; color:var(--free-bright); font-weight:700;">MON</div>
             <div style="height:44px; background:rgba(255,255,255,0.08); border-radius:10px;"></div>
-            <div style="height:44px; background:rgba(108,242,162,0.22); border:1px solid #6CF2A2; border-radius:10px; padding:6px; font-size:10px; color:#6CF2A2; font-weight:700;">WED</div>
+            <div style="height:44px; background:rgba(108,242,162,0.22); border:1px solid var(--free-bright); border-radius:10px; padding:6px; font-size:10px; color:var(--free-bright); font-weight:700;">WED</div>
             <div style="height:44px; background:rgba(255,255,255,0.08); border-radius:10px;"></div>
-            <div style="height:44px; background:rgba(108,242,162,0.22); border:1px solid #6CF2A2; border-radius:10px; padding:6px; font-size:10px; color:#6CF2A2; font-weight:700;">FRI</div>
+            <div style="height:44px; background:rgba(108,242,162,0.22); border:1px solid var(--free-bright); border-radius:10px; padding:6px; font-size:10px; color:var(--free-bright); font-weight:700;">FRI</div>
             <div style="height:44px; background:rgba(255,255,255,0.08); border-radius:10px;"></div>
           </div>
           <div style="margin-top:16px; display:flex; justify-content:space-between; align-items:center; font-size:12px;">
-            <span style="color:#6CF2A2; font-weight:800;">● Detecting time blocks…</span>
-            <span style="color:#B7C6BF;">Extracting classes…</span>
+            <span style="color:var(--free-bright); font-weight:800;">● Detecting time blocks…</span>
+            <span style="color:var(--muted-dark);">Extracting classes…</span>
           </div>
         </div>
 
@@ -417,12 +454,12 @@ export function renderOcrLoadingScreen(state) {
 }
 
 /**
- * Screen 25: Import — Couldn't Read That Photo (OCR Error) (Section 6.2)
+ * Screen 25: Import — Couldn't Read That File (OCR Error) (Section 6.2)
  */
 export function renderOcrErrorScreen(state) {
   const errorCopy =
     state?.ui?.ocrError ||
-    'The image was too blurry or cropped to find time blocks. Try a clearer screenshot of your full week.';
+    'The file was too blurry or cropped to find time blocks. Try a clearer screenshot or schedule PDF.';
 
   return `
     <div class="screen-scroll no-nav" data-screen-id="25">
@@ -432,16 +469,16 @@ export function renderOcrErrorScreen(state) {
 
       <div class="stack-gap" style="margin-top:12px;">
         <div class="card card-pad" style="text-align:center;">
-          <div class="dialog-icon-circle" style="background:#FFF1D6; color:#5C3A00;">${ICONS.alert}</div>
-          <h1 class="dialog-title">Couldn't read that photo</h1>
+          <div class="dialog-icon-circle" style="background:var(--amber-soft); color:var(--amber-text);">${ICONS.alert}</div>
+          <h1 class="dialog-title">Couldn't read that file</h1>
           <p class="dialog-copy">${escapeHtml(errorCopy)}</p>
 
-          <div style="text-align:left; background:#F5F7F6; border-radius:14px; padding:12px 14px; margin-bottom:16px; font-size:12px; color:#3E4B45;">
+          <div style="text-align:left; background:var(--app-bg); border-radius:14px; padding:12px 14px; margin-bottom:16px; font-size:12px; color:var(--busy-text);">
             <div style="margin-bottom:4px;">• Include day headers (Mon–Sat) and time column</div>
-            <div>• Avoid glare or angled photos of a monitor</div>
+            <div>• Keep schedule PDFs under 3 MB or use a crisp portal screenshot</div>
           </div>
 
-          <button type="button" class="btn-primary" style="margin-bottom:8px;" data-action="retake-timetable-photo">Try another photo</button>
+          <button type="button" class="btn-primary" style="margin-bottom:8px;" data-action="retake-timetable-photo">Try another file</button>
           <button type="button" class="btn-secondary" data-action="add-classes-manually-from-ocr">Add classes manually</button>
         </div>
       </div>
@@ -461,6 +498,7 @@ export function renderOcrReviewScreen(state) {
   const hasSunday = drafts.some((d) => Array.isArray(d.days) && d.days.includes(6));
   const previewDays = hasSunday ? [0, 1, 2, 3, 4, 5, 6] : [0, 1, 2, 3, 4, 5];
   const totalSpan = DAY_WINDOW_END - DAY_WINDOW_START;
+  const pdfBadge = renderPdfFileBadge(state?.ui?.importedTimetablePhoto);
 
   return `
     <div class="screen-scroll no-nav" data-screen-id="4">
@@ -474,11 +512,12 @@ export function renderOcrReviewScreen(state) {
         <p class="body-copy">${
           drafts.length > 0
             ? `Review the ${drafts.length} ${drafts.length === 1 ? 'class' : 'classes'} detected from your timetable. Tap any row to fix times or rooms before saving.`
-            : 'No classes detected yet. Retake your photo or add classes manually.'
+            : 'No classes detected yet. Upload another file or add classes manually.'
         }</p>
       </div>
 
       <div class="stack-gap">
+        ${pdfBadge}
         <div class="card card-pad" style="padding:12px;">
           <div class="eyebrow" style="margin-bottom:8px;">DETECTED WEEK · ${hasSunday ? 'MON – SUN' : 'MON – SAT'}</div>
           <div style="display:grid; grid-template-columns:repeat(${previewDays.length}, 1fr); gap:6px; height:96px; background:#F5F7F6; padding:8px; border-radius:14px; position:relative;">

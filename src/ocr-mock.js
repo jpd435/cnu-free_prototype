@@ -169,16 +169,41 @@ export async function scanTimetableImage({
   }
 
   const imageBase64 = String(image?.base64 || image?.imageBase64 || '').trim();
-  const mimeType = String(image?.mimeType || image?.file?.type || 'image/jpeg').trim().toLowerCase();
+  const rawMime = String(image?.mimeType || image?.file?.type || '').trim().toLowerCase();
+  const isPdfName = String(image?.filename || image?.file?.name || '').toLowerCase().endsWith('.pdf');
+  const mimeType =
+    rawMime === 'application/pdf' || isPdfName
+      ? 'application/pdf'
+      : rawMime === 'image/jpg'
+      ? 'image/jpeg'
+      : rawMime || 'image/jpeg';
 
   if (!imageBase64) {
     return {
       ok: false,
       cancelled: false,
-      error: 'No timetable image data found. Choose a clearer photo and try again.',
+      error: 'No timetable file data found. Choose a clearer photo or PDF and try again.',
       drafts: [],
       image
     };
+  }
+
+  const MAX_PDF_BYTES = 3 * 1024 * 1024;
+  if (mimeType === 'application/pdf') {
+    const cleaned = imageBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+    const estimatedBytes =
+      typeof image?.fileSize === 'number' && image.fileSize > 0
+        ? image.fileSize
+        : Math.floor((cleaned.length * 3) / 4);
+    if (estimatedBytes > MAX_PDF_BYTES) {
+      return {
+        ok: false,
+        cancelled: false,
+        error: 'This PDF is too large (max 3 MB). Export a smaller schedule PDF or upload a screenshot instead.',
+        drafts: [],
+        image
+      };
+    }
   }
 
   const controller = new AbortController();
