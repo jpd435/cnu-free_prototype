@@ -643,6 +643,27 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     await expect(page.locator('[data-bind="ocr-error-message"]')).toContainText('Configured OCR model "gemini-bad" was not found');
     await expect(page.locator('[data-bind="ocr-error-message"]')).not.toContainText('could not process this timetable right now');
 
+    // 1b. Mock HTTP 504 server timeout and verify clear timeout message on Screen 25
+    await page.unroute('**/api/ocr/import');
+    await page.route('**/api/ocr/import', async (route) => {
+      await route.fulfill({
+        status: 504,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: false,
+          code: 'OCR_TIMEOUT',
+          error: 'Timetable OCR timed out. Please try a smaller or clearer file.'
+        })
+      });
+    });
+    await page.locator('[data-action="retake-timetable-photo"]').click();
+    await expect(page.locator('[data-screen-id="28"]')).toBeVisible();
+    const chooserTimeout = page.waitForEvent('filechooser');
+    await page.locator('[data-action="pick-timetable-photo"]').first().click();
+    await (await chooserTimeout).setFiles({ name: 'schedule.png', mimeType: 'image/png', buffer: tinyPng });
+    await expect(page.locator('[data-screen-id="25"]')).toBeVisible();
+    await expect(page.locator('[data-bind="ocr-error-message"]')).toContainText('Timetable OCR timed out');
+
     // 2. Now mock a valid OCR response and verify Screen 4 review displays parsed classes
     await page.unroute('**/api/ocr/import');
     await page.route('**/api/ocr/import', async (route) => {

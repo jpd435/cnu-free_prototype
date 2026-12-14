@@ -349,8 +349,8 @@ function normalizeImageMimeType(rawType, filename = '') {
   return 'image/jpeg';
 }
 
-const MAX_RASTER_DIMENSION = 1600;
-const RASTER_COMPRESS_THRESHOLD_BYTES = 800 * 1024;
+const MAX_RASTER_DIMENSION = 1280;
+const RASTER_COMPRESS_THRESHOLD_BYTES = 250 * 1024;
 
 function compressRasterDataUrlInBrowser(dataUrl, mimeType) {
   if (
@@ -383,7 +383,7 @@ function compressRasterDataUrlInBrowser(dataUrl, mimeType) {
           return;
         }
         ctx.drawImage(img, 0, 0, targetW, targetH);
-        const compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.8);
         if (!compressedUrl || !compressedUrl.includes(',')) {
           resolve(null);
           return;

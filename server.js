@@ -104,12 +104,12 @@ const ALLOWED_OCR_MIME_TYPES = new Set([
 ]);
 
 const GEMINI_OCR_SYSTEM_INSTRUCTION =
-  'Extract university class schedule entries from the image or PDF. Emit one entry per meeting time. ' +
-  'Ignore student info, IDs, units, TOTAL UNITS, fees, assessment, exam dates, BREAK/vacant/free rows, logos, and phone status bars. ' +
-  'Never guess unreadable or missing values: leave missing fields null or empty and set needsReview=true with a short flagReason. ' +
-  'Do not silently fix O/0 or I/1 confusables; keep the exact text and set needsReview=true. ' +
-  'Support M,T,W,TH,F,S,MW,TW,MWF,TTH, full day names, 12h/24h, 12:00NN (noon), TBA, and grid side-axis times. ' +
-  'If AM/PM is missing or ambiguous, set amPmAmbiguous=true and needsReview=true.';
+  'Extract university class schedule entries (one per meeting time). ' +
+  'Ignore student info, IDs, units, TOTAL UNITS, fees, exam dates, BREAK/vacant rows, logos, and phone status bars. ' +
+  'Never guess unreadable values: leave missing fields empty and set needsReview=true with a short flagReason. ' +
+  'Do not silently fix O/0 or I/1 confusables; keep exact text and set needsReview=true. ' +
+  'Support M,T,W,TH,F,S,MW,TW,MWF,TTH, full day names, 12h/24h, 12:00NN, TBA, and grid side-axis times. ' +
+  'If AM/PM is missing/ambiguous, set amPmAmbiguous=true and needsReview=true.';
 
 const GEMINI_OCR_RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -119,12 +119,7 @@ const GEMINI_OCR_RESPONSE_SCHEMA = {
       items: {
         type: 'OBJECT',
         properties: {
-          subjectCode: { type: 'STRING' },
           title: { type: 'STRING' },
-          section: { type: 'STRING' },
-          room: { type: 'STRING' },
-          instructor: { type: 'STRING' },
-          meetingType: { type: 'STRING' },
           detail: { type: 'STRING' },
           days: {
             type: 'ARRAY',
@@ -132,8 +127,6 @@ const GEMINI_OCR_RESPONSE_SCHEMA = {
           },
           startTime: { type: 'STRING' },
           endTime: { type: 'STRING' },
-          start: { type: 'INTEGER' },
-          end: { type: 'INTEGER' },
           amPmAmbiguous: { type: 'BOOLEAN' },
           needsReview: { type: 'BOOLEAN' },
           flagReason: { type: 'STRING' }
@@ -1296,7 +1289,7 @@ export async function handleApiRequest(req, res) {
       temperature: 0,
       maxOutputTokens: 2048
     };
-    if (/^gemini-2\.5/i.test(model)) {
+    if (/^gemini-2\.5-flash/i.test(model)) {
       generationConfig.thinkingConfig = { thinkingBudget: 0 };
     }
 
@@ -1308,7 +1301,7 @@ export async function handleApiRequest(req, res) {
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey
         },
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(50000),
         body: JSON.stringify({
           systemInstruction: {
             parts: [{ text: GEMINI_OCR_SYSTEM_INSTRUCTION }]

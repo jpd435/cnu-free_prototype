@@ -5,6 +5,8 @@
 
 import { handleRequest } from '../server.js';
 
+export const maxDuration = 60;
+
 export default async function handler(req, res) {
   // Normalize Vercel catch-all rewritten URLs (e.g. /api/[...route]?route=auth/login)
   if (req && typeof req.url === 'string' && req.url.startsWith('/api/[...route]')) {

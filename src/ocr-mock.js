@@ -164,12 +164,15 @@ function normalizeClientOcrDrafts(rawList = []) {
     });
 }
 
+export const OCR_CLIENT_TIMEOUT_MS = 58000;
+
 export async function scanTimetableImage({
   forceFailure = false,
   signal = null,
   image = null,
   endpoint = '/api/ocr/import',
-  apiToken = null
+  apiToken = null,
+  timeoutMs = OCR_CLIENT_TIMEOUT_MS
 } = {}) {
   cancelPendingOcr();
 
@@ -229,13 +232,22 @@ export async function scanTimetableImage({
 
   const controller = new AbortController();
   _activeAbortController = controller;
+  let timedOut = false;
+  let userCancelled = false;
 
   const onExternalAbort = () => {
+    userCancelled = true;
     controller.abort();
   };
   if (signal) {
     signal.addEventListener('abort', onExternalAbort, { once: true });
   }
+
+  const effectiveTimeoutMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : OCR_CLIENT_TIMEOUT_MS;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, effectiveTimeoutMs);
 
   try {
     if (typeof fetch !== 'function') {
@@ -262,7 +274,7 @@ export async function scanTimetableImage({
       signal: controller.signal
     });
 
-    if (controller.signal.aborted || signal?.aborted) {
+    if (userCancelled || signal?.aborted) {
       return { ok: false, cancelled: true, error: null, drafts: [], image };
     }
 
@@ -319,7 +331,18 @@ export async function scanTimetableImage({
       image
     };
   } catch (err) {
-    if (controller.signal.aborted || signal?.aborted || err?.name === 'AbortError') {
+    if (timedOut) {
+      return {
+        ok: false,
+        cancelled: false,
+        timedOut: true,
+        code: 'OCR_CLIENT_TIMEOUT',
+        error: 'Timetable OCR timed out. Please try a smaller or clearer screenshot or PDF.',
+        drafts: [],
+        image
+      };
+    }
+    if (userCancelled || signal?.aborted || err?.name === 'AbortError') {
       return { ok: false, cancelled: true, error: null, drafts: [], image };
     }
     return {
@@ -330,6 +353,7 @@ export async function scanTimetableImage({
       image
     };
   } finally {
+    clearTimeout(timeoutId);
     if (signal) {
       signal.removeEventListener('abort', onExternalAbort);
     }

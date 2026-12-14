@@ -3219,4 +3219,55 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       }
     });
   });
+
+  describe('OCR timeout alignment & lean Gemini request config', () => {
+    it('distinguishes client timeout (timedOut: true, cancelled: false) from user cancel and aligns server/client/Vercel timeouts', async () => {
+      const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+      const origFetch = globalThis.fetch;
+      try {
+        // Hanging fetch that respects AbortSignal
+        globalThis.fetch = (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => {
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          });
+
+        // 1. Client timeout returns timedOut: true and cancelled: false with clear error
+        const timeoutRes = await scanTimetableImage({
+          image: { base64: tinyPngB64, mimeType: 'image/png', fileSize: 100 },
+          timeoutMs: 30
+        });
+        expect(timeoutRes.ok).toBe(false);
+        expect(timeoutRes.cancelled).toBe(false);
+        expect(timeoutRes.timedOut).toBe(true);
+        expect(timeoutRes.code).toBe('OCR_CLIENT_TIMEOUT');
+        expect(timeoutRes.error).toContain('timed out');
+
+        // 2. External user abort still returns cancelled: true
+        const userAbort = new AbortController();
+        setTimeout(() => userAbort.abort(), 15);
+        const cancelRes = await scanTimetableImage({
+          image: { base64: tinyPngB64, mimeType: 'image/png', fileSize: 100 },
+          signal: userAbort.signal,
+          timeoutMs: 5000
+        });
+        expect(cancelRes.ok).toBe(false);
+        expect(cancelRes.cancelled).toBe(true);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+
+      // 3. Verify aligned timeouts (server 50s < client 58s < Vercel 60s) and flash-only thinkingConfig
+      const serverSrc = fs.readFileSync(path.resolve('server.js'), 'utf8');
+      const apiSrc = fs.readFileSync(path.resolve('api/[...route].js'), 'utf8');
+      const nativeSrc = fs.readFileSync(path.resolve('src/native.js'), 'utf8');
+      expect(serverSrc).toContain('AbortSignal.timeout(50000)');
+      expect(serverSrc).toContain('/^gemini-2\\.5-flash/i.test(model)');
+      expect(apiSrc).toContain('export const maxDuration = 60');
+      expect(nativeSrc).toContain('MAX_RASTER_DIMENSION = 1280');
+    });
+  });
 });
