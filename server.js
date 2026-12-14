@@ -103,6 +103,14 @@ const ALLOWED_OCR_MIME_TYPES = new Set([
   'application/pdf'
 ]);
 
+const GEMINI_OCR_SYSTEM_INSTRUCTION =
+  'Extract university class schedule entries from the image or PDF. Emit one entry per meeting time. ' +
+  'Ignore student info, IDs, units, TOTAL UNITS, fees, assessment, exam dates, BREAK/vacant/free rows, logos, and phone status bars. ' +
+  'Never guess unreadable or missing values: leave missing fields null or empty and set needsReview=true with a short flagReason. ' +
+  'Do not silently fix O/0 or I/1 confusables; keep the exact text and set needsReview=true. ' +
+  'Support M,T,W,TH,F,S,MW,TW,MWF,TTH, full day names, 12h/24h, 12:00NN (noon), TBA, and grid side-axis times. ' +
+  'If AM/PM is missing or ambiguous, set amPmAmbiguous=true and needsReview=true.';
+
 const GEMINI_OCR_RESPONSE_SCHEMA = {
   type: 'OBJECT',
   properties: {
@@ -111,17 +119,26 @@ const GEMINI_OCR_RESPONSE_SCHEMA = {
       items: {
         type: 'OBJECT',
         properties: {
+          subjectCode: { type: 'STRING' },
           title: { type: 'STRING' },
+          section: { type: 'STRING' },
+          room: { type: 'STRING' },
+          instructor: { type: 'STRING' },
+          meetingType: { type: 'STRING' },
           detail: { type: 'STRING' },
           days: {
             type: 'ARRAY',
-            items: { type: 'INTEGER' }
+            items: { type: 'STRING' }
           },
+          startTime: { type: 'STRING' },
+          endTime: { type: 'STRING' },
           start: { type: 'INTEGER' },
           end: { type: 'INTEGER' },
-          needsReview: { type: 'BOOLEAN' }
+          amPmAmbiguous: { type: 'BOOLEAN' },
+          needsReview: { type: 'BOOLEAN' },
+          flagReason: { type: 'STRING' }
         },
-        required: ['title', 'detail', 'days', 'start', 'end', 'needsReview']
+        required: ['title', 'days', 'needsReview']
       }
     }
   },
@@ -207,35 +224,147 @@ const OCR_DAY_MAP = {
   sun: 6, sunday: 6, su: 6
 };
 
-function parseOcrDayToken(val) {
-  if (typeof val === 'number' && Number.isInteger(val) && val >= 0 && val <= 6) {
-    return val;
-  }
-  const str = String(val ?? '').trim().toLowerCase();
-  if (!str) return null;
-  if (/^[0-6]$/.test(str)) return Number(str);
-  return Object.prototype.hasOwnProperty.call(OCR_DAY_MAP, str) ? OCR_DAY_MAP[str] : null;
+const OCR_NOISE_PATTERNS = [
+  /^(break|lunch|lunch\s+break|recess|vacant|free|no\s+class|none|n\/a|-+)$/i,
+  /\b(total\s+units|tuition|assessment|lab\s+fee|misc(?:ellaneous)?\s+fee|other\s+fees|amount\s+due|balance|payment|official\s+receipt|student\s+id|id\s+number|exam\s+date|prelim|midterm|final\s+exam)\b/i
+];
+
+export function isNoiseOcrEntry(subjectCode, title) {
+  const combined = `${String(subjectCode || '').trim()} ${String(title || '').trim()}`.trim();
+  if (!combined) return true;
+  return OCR_NOISE_PATTERNS.some((re) => re.test(combined));
 }
 
-function parseOcrTimeMinutes(val) {
+export function detectOcrConfusable(text) {
+  const str = String(text || '').trim();
+  if (!str) return null;
+  // Suspected O inside a digit run (e.g. ITEC3O7, 1O:30) or 0 inside an uppercase letter prefix (e.g. C0MP101)
+  if (/(?:\dO|O\d)/.test(str)) {
+    return 'Check O vs 0 in detected text';
+  }
+  if (/(?:[A-Z]0[A-Z]|^0[A-Z]{2,})/.test(str)) {
+    return 'Check 0 vs O in detected text';
+  }
+  // Suspected I inside a digit run (e.g. CS1I2) or 1 inside an uppercase letter prefix (e.g. 1TEC307, I1EC)
+  if (/(?:\dI\d|\dI$)/.test(str)) {
+    return 'Check I vs 1 in detected text';
+  }
+  if (/(?:^1[A-Z]{2,}|[A-Z]1[A-Z])/.test(str)) {
+    return 'Check 1 vs I in detected text';
+  }
+  return null;
+}
+
+export function parseOcrDayTokens(val) {
+  if (typeof val === 'number' && Number.isInteger(val) && val >= 0 && val <= 6) {
+    return [val];
+  }
+  const raw = String(val ?? '').trim();
+  if (!raw) return [];
+  if (/^[0-6]$/.test(raw)) return [Number(raw)];
+
+  const lower = raw.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(OCR_DAY_MAP, lower)) {
+    return [OCR_DAY_MAP[lower]];
+  }
+
+  // Split by common separators first (/, -, comma, whitespace)
+  const parts = raw.split(/[\s,\/\-&]+/).filter(Boolean);
+  if (parts.length > 1) {
+    return parts.flatMap((p) => parseOcrDayTokens(p));
+  }
+
+  // Compound letter codes: MW, TW, MWF, TTH, MTWTHF, MTWTHFS, etc.
+  const upper = raw.toUpperCase();
+  if (/^[MTWHFSU]+$/.test(upper)) {
+    const out = [];
+    let i = 0;
+    while (i < upper.length) {
+      if (upper.startsWith('TH', i)) {
+        out.push(3);
+        i += 2;
+      } else if (upper.startsWith('SU', i)) {
+        out.push(6);
+        i += 2;
+      } else {
+        const ch = upper[i];
+        const map = { M: 0, T: 1, W: 2, H: 3, F: 4, S: 5 };
+        if (map[ch] !== undefined) {
+          out.push(map[ch]);
+        } else {
+          return [];
+        }
+        i += 1;
+      }
+    }
+    return out;
+  }
+
+  return [];
+}
+
+export function parseOcrTimeWithMeta(val) {
   if (typeof val === 'number' && Number.isFinite(val)) {
-    return Math.round(val);
+    const mins = Math.round(val);
+    return { minutes: mins, isTba: false, amPmAmbiguous: false, suggestedMinutes: null };
   }
   const str = String(val ?? '').trim();
-  if (!str) return NaN;
-  if (/^\d+(\.\d+)?$/.test(str)) {
-    return Math.round(Number(str));
+  if (!str) {
+    return { minutes: null, isTba: false, amPmAmbiguous: false, suggestedMinutes: null };
   }
-  const m = str.match(/^(\d{1,2}):(\d{2})(?:\s*(am|pm))?$/i);
-  if (!m) return NaN;
+  if (/^tba$/i.test(str)) {
+    return { minutes: null, isTba: true, amPmAmbiguous: false, suggestedMinutes: null };
+  }
+  if (/^\d+(\.\d+)?$/.test(str)) {
+    return { minutes: Math.round(Number(str)), isTba: false, amPmAmbiguous: false, suggestedMinutes: null };
+  }
+  // Explicit 12:00NN / 12NN (Philippine university noon notation)
+  const nnMatch = str.match(/^12(?::(\d{2}))?\s*nn$/i);
+  if (nnMatch) {
+    const mm = nnMatch[1] ? Number(nnMatch[1]) : 0;
+    if (mm >= 0 && mm <= 59) {
+      return { minutes: 12 * 60 + mm, isTba: false, amPmAmbiguous: false, suggestedMinutes: null };
+    }
+  }
+  const m = str.match(/^(\d{1,2}):(\d{2})(?:\s*(am|pm|nn|mn))?$/i);
+  if (!m) {
+    return { minutes: null, isTba: false, amPmAmbiguous: false, suggestedMinutes: null };
+  }
   let hh = Number(m[1]);
   const mm = Number(m[2]);
   const meridiem = m[3] ? m[3].toLowerCase() : '';
-  if (mm < 0 || mm > 59) return NaN;
-  if (meridiem === 'pm' && hh < 12) hh += 12;
-  if (meridiem === 'am' && hh === 12) hh = 0;
-  if (hh < 0 || hh > 24) return NaN;
-  return hh * 60 + mm;
+  if (mm < 0 || mm > 59 || hh < 0 || hh > 24) {
+    return { minutes: null, isTba: false, amPmAmbiguous: false, suggestedMinutes: null };
+  }
+
+  if (meridiem === 'nn') {
+    return { minutes: 12 * 60 + mm, isTba: false, amPmAmbiguous: false, suggestedMinutes: null };
+  }
+  if (meridiem === 'mn') {
+    return { minutes: mm, isTba: false, amPmAmbiguous: false, suggestedMinutes: null };
+  }
+  if (meridiem === 'pm') {
+    if (hh < 12) hh += 12;
+    return { minutes: hh * 60 + mm, isTba: false, amPmAmbiguous: false, suggestedMinutes: null };
+  }
+  if (meridiem === 'am') {
+    if (hh === 12) hh = 0;
+    return { minutes: hh * 60 + mm, isTba: false, amPmAmbiguous: false, suggestedMinutes: null };
+  }
+
+  // No AM/PM suffix: unambiguous 24h if hh === 0 or hh >= 13
+  if (hh === 0 || hh >= 13) {
+    return { minutes: hh * 60 + mm, isTba: false, amPmAmbiguous: false, suggestedMinutes: null };
+  }
+
+  // Bare 1:00–12:59 without AM/PM: flag ambiguous & provide non-binding campus-hours suggestion (7A–9P)
+  const suggestedHour = hh >= 1 && hh <= 6 ? hh + 12 : hh;
+  return {
+    minutes: suggestedHour * 60 + mm,
+    isTba: false,
+    amPmAmbiguous: true,
+    suggestedMinutes: suggestedHour * 60 + mm
+  };
 }
 
 export function extractJsonFromGeminiText(rawText) {
@@ -333,19 +462,21 @@ function formatGeminiUpstreamError(status, errPayload, model) {
   };
 }
 
-function normalizeGeminiOcrClasses(rawList) {
+export function normalizeGeminiOcrClasses(rawList) {
   if (!Array.isArray(rawList)) return [];
   const normalized = [];
 
   for (const item of rawList) {
     if (!item || typeof item !== 'object') continue;
-    const rawTitle = String(item.title || '').trim();
-    if (!rawTitle) continue;
+    const subjectCode = String(item.subjectCode || item.code || '').trim();
+    const rawTitle = String(item.title || subjectCode || '').trim();
+    if (!rawTitle && !subjectCode) continue;
+    if (isNoiseOcrEntry(subjectCode, rawTitle)) continue;
 
-    const start = parseOcrTimeMinutes(item.start);
-    const end = parseOcrTimeMinutes(item.end);
-    if (!Number.isInteger(start) || !Number.isInteger(end)) continue;
-    if (start < 0 || end > 1440 || end <= start || end - start < 15) continue;
+    const startMeta = parseOcrTimeWithMeta(item.startTime ?? item.start);
+    const endMeta = parseOcrTimeWithMeta(item.endTime ?? item.end);
+    const start = startMeta.minutes;
+    const end = endMeta.minutes;
 
     const rawDays = Array.isArray(item.days)
       ? item.days
@@ -353,38 +484,95 @@ function normalizeGeminiOcrClasses(rawList) {
       ? [item.day]
       : [];
     const validDays = Array.from(
-      new Set(
-        rawDays
-          .map((d) => parseOcrDayToken(d))
-          .filter((d) => d !== null)
-      )
+      new Set(rawDays.flatMap((d) => parseOcrDayTokens(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))
     ).sort((a, b) => a - b);
 
-    if (validDays.length === 0) continue;
+    const reasons = [];
+    if (item.flagReason) reasons.push(String(item.flagReason).trim());
+
+    const isTba = startMeta.isTba || endMeta.isTba;
+    if (isTba) reasons.push('Time is TBA — enter class time before saving');
+
+    const amPmAmbiguous = Boolean(item.amPmAmbiguous || startMeta.amPmAmbiguous || endMeta.amPmAmbiguous);
+    if (amPmAmbiguous) reasons.push('Confirm AM/PM (suggested time needs confirmation)');
+
+    const isReversedTime =
+      Number.isInteger(start) && Number.isInteger(end) && end <= start;
+    const isTooShort =
+      Number.isInteger(start) && Number.isInteger(end) && end > start && end - start < 15;
+    const invalidTime =
+      start === null ||
+      end === null ||
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 0 ||
+      end > 1440 ||
+      isReversedTime ||
+      isTooShort;
+
+    // Filter out sub-15-min noise or unparseable/out-of-range day rows unless explicitly flagged or TBA
+    if ((isTooShort || (validDays.length === 0 && !isTba)) && !item.needsReview) {
+      continue;
+    }
+    if (invalidTime && !isTba && !isReversedTime && !item.needsReview) {
+      continue;
+    }
+    if (invalidTime && !isTba) {
+      reasons.push(isReversedTime ? 'End time must be after start time' : 'Confirm class start and end time');
+    }
+    if (validDays.length === 0) {
+      reasons.push('Select meeting day(s) before saving');
+    }
+
+    const confusableReason =
+      detectOcrConfusable(subjectCode) ||
+      detectOcrConfusable(rawTitle) ||
+      detectOcrConfusable(item.room) ||
+      detectOcrConfusable(item.section);
+    if (confusableReason) {
+      reasons.push(confusableReason);
+    }
 
     const parsed = parseScheduleTitle(rawTitle);
+    const section = String(item.section || '').trim() || null;
+    const room = String(item.room || '').trim() || null;
+    const instructor = String(item.instructor || '').trim() || null;
+    const meetingType = String(item.meetingType || '').trim() || null;
     const rawDetail = String(item.detail ?? '').trim();
-    const resolvedDetail = rawDetail || parsed.detail || '';
+    const resolvedDetail = rawDetail || [room, section, meetingType].filter(Boolean).join(' · ') || parsed.detail || '';
+    const displayBase = subjectCode && rawTitle !== subjectCode && !rawTitle.includes(subjectCode)
+      ? `${subjectCode} ${rawTitle}`
+      : rawTitle;
     const fullTitle =
-      resolvedDetail && !rawTitle.includes('(') ? `${rawTitle} (${resolvedDetail})` : rawTitle;
-    const needsReview = Boolean(item.needsReview);
+      resolvedDetail && !displayBase.includes('(') ? `${displayBase} (${resolvedDetail})` : displayBase;
+
+    const needsReview = Boolean(item.needsReview || isTba || amPmAmbiguous || invalidTime || validDays.length === 0 || confusableReason);
     const idx = normalized.length + 1;
 
     normalized.push({
       id: `ocr-${idx}`,
+      subjectCode: subjectCode || parsed.short || rawTitle,
       title: fullTitle,
-      short: parsed.short || rawTitle,
+      short: parsed.short || subjectCode || rawTitle,
       detail: resolvedDetail,
-      code: parsed.short || rawTitle,
-      room: resolvedDetail,
+      code: subjectCode || parsed.short || rawTitle,
+      room: room || resolvedDetail,
+      section,
+      instructor,
+      meetingType,
       days: validDays,
-      start,
-      end,
+      start: Number.isInteger(start) ? start : null,
+      end: Number.isInteger(end) ? end : null,
+      startTime: item.startTime ? String(item.startTime).trim() : null,
+      endTime: item.endTime ? String(item.endTime).trim() : null,
+      amPmAmbiguous,
+      isTba,
+      invalidRequired: Boolean(invalidTime || validDays.length === 0 || (!subjectCode && !rawTitle)),
       repeat: 'weekly',
-      notes: '',
+      notes: instructor ? `Instructor: ${instructor}` : '',
       needsReview,
       flag: needsReview ? 'check_time' : null,
-      flagReason: needsReview ? 'Confirm detected day, time, or class details' : null
+      flagReason: needsReview ? reasons[0] || 'Confirm detected day, time, or class details' : null
     });
   }
 
@@ -1054,6 +1242,16 @@ export async function handleApiRequest(req, res) {
     const model = String(process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash';
     const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
+    const generationConfig = {
+      responseMimeType: 'application/json',
+      responseSchema: GEMINI_OCR_RESPONSE_SCHEMA,
+      temperature: 0,
+      maxOutputTokens: 2048
+    };
+    if (/^gemini-2\.5/i.test(model)) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
     let geminiRes;
     try {
       geminiRes = await fetch(geminiUrl, {
@@ -1064,18 +1262,17 @@ export async function handleApiRequest(req, res) {
         },
         signal: AbortSignal.timeout(45000),
         body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: GEMINI_OCR_SYSTEM_INSTRUCTION }]
+          },
           contents: [
             {
               role: 'user',
               parts: [
                 {
                   text:
-                    'Extract every class or scheduled activity block visible in this university timetable image or across all pages of this uploaded schedule PDF. ' +
-                    'Return JSON with a "classes" array matching the schema. ' +
-                    'Use days as integers 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun. ' +
-                    'Use start and end as integer minutes since midnight (e.g. 540 for 9:00 AM, 630 for 10:30 AM, 810 for 1:30 PM). ' +
-                    'Put room, section, or instructor in detail (or "" if not visible). ' +
-                    'Set needsReview to true whenever any time, day, or text is blurry, cropped, or ambiguous.'
+                    'Extract all class meeting entries across this timetable image or all pages of this PDF. ' +
+                    'Return JSON matching the schema with one entry per meeting time.'
                 },
                 {
                   inlineData: {
@@ -1086,10 +1283,7 @@ export async function handleApiRequest(req, res) {
               ]
             }
           ],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            responseSchema: GEMINI_OCR_RESPONSE_SCHEMA
-          }
+          generationConfig
         })
       });
     } catch (err) {

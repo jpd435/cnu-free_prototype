@@ -939,12 +939,17 @@ export function importEntries(payload = {}) {
   const existingEntries = targetPerson?.entries || [];
   // Strategy: explicit payload.strategy ('merge' | 'replace'), defaulting to 'replace' during onboarding or empty schedule, else 'merge' (P1 Fix #8)
   const strategy = payload.strategy || ((existingEntries.length === 0 || _state.session?.onboarding) ? 'replace' : 'merge');
+  const allowOverlaps = Boolean(payload.allowOverlaps);
 
   // Validate each draft row with intra-batch collision detection and existing entry collision check
   const acceptedBatchEntries = [];
   for (const d of drafts) {
     const daysList = Array.isArray(d.days) && d.days.length > 0 ? d.days : [typeof d.day === 'number' ? d.day : 0];
-    const baseToCheck = strategy === 'merge' ? [...existingEntries, ...acceptedBatchEntries] : [...acceptedBatchEntries];
+    const baseToCheck = allowOverlaps
+      ? []
+      : strategy === 'merge'
+      ? [...existingEntries, ...acceptedBatchEntries]
+      : [...acceptedBatchEntries];
 
     const check = validateClassEntry(
       {
@@ -2248,6 +2253,11 @@ export const repo = {
             draft.repeat = form.repeat || 'weekly';
             draft.notes = String(form.notes || '').trim();
             draft.flag = null;
+            draft.flagReason = null;
+            draft.needsReview = false;
+            draft.invalidRequired = false;
+            draft.amPmAmbiguous = false;
+            draft.isTba = false;
           }
           _state.ui.classFormDirty = false;
           persistStateBeforeEmit(_state);

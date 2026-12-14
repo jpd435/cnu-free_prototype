@@ -15,7 +15,7 @@ import {
   getEntriesForDay,
   computeFreeIntervals
 } from '../time.js';
-import { canSaveOcrDrafts, countFlaggedOcrDrafts } from '../ocr-mock.js';
+import { canSaveOcrDrafts, countFlaggedOcrDrafts, analyzeOcrDraftsForReview, isOcrDraftInvalid } from '../ocr-mock.js';
 import { selectBestWindowForMostPeople } from '../store.js';
 
 function getCompactBlockLabel(entry) {
@@ -492,8 +492,13 @@ export function renderOcrErrorScreen(state) {
  */
 export function renderOcrReviewScreen(state) {
   const drafts = state.ocrDrafts || [];
-  const flaggedCount = countFlaggedOcrDrafts(drafts);
-  const canSave = canSaveOcrDrafts(drafts);
+  const existingEntries = state.user?.entries || [];
+  const hasExistingSchedule = existingEntries.length > 0;
+  const strategy =
+    state.ui?.ocrImportStrategy || (hasExistingSchedule && !state.session?.onboarding ? 'merge' : 'replace');
+  const review = analyzeOcrDraftsForReview(drafts, existingEntries, strategy);
+  const flaggedCount = review.flaggedCount;
+  const canSave = review.canSave;
   const hasSunday = drafts.some((d) => Array.isArray(d.days) && d.days.includes(6));
   const previewDays = hasSunday ? [0, 1, 2, 3, 4, 5, 6] : [0, 1, 2, 3, 4, 5];
   const totalSpan = DAY_WINDOW_END - DAY_WINDOW_START;
@@ -510,16 +515,42 @@ export function renderOcrReviewScreen(state) {
         <h1 class="display-xl">Review your timetable</h1>
         <p class="body-copy">${
           drafts.length > 0
-            ? `Review the ${drafts.length} ${drafts.length === 1 ? 'class' : 'classes'} detected from your timetable. Tap any row to fix times or rooms before saving.`
+            ? `Review the ${drafts.length} ${drafts.length === 1 ? 'class' : 'classes'} detected from your timetable. Tap any row to fix times, days, or rooms before saving.`
             : 'No classes detected yet. Upload another file or add classes manually.'
         }</p>
       </div>
 
       <div class="stack-gap">
         ${pdfBadge}
+        ${
+          review.overlaps.length > 0 || review.duplicates.length > 0
+            ? `
+              <div
+                class="card card-pad"
+                style="background:var(--amber-soft); border:1.5px solid var(--amber); padding:12px 14px;"
+                role="status"
+                data-bind="ocr-overlap-warning"
+              >
+                <div class="row-title" style="color:var(--amber-text); font-size:13px;">
+                  ${
+                    review.duplicates.length > 0 && review.overlaps.length > 0
+                      ? `${review.overlaps.length} overlap(s) and ${review.duplicates.length} duplicate(s) detected`
+                      : review.duplicates.length > 0
+                      ? `${review.duplicates.length} duplicate ${review.duplicates.length === 1 ? 'entry' : 'entries'} detected`
+                      : `${review.overlaps.length} overlapping ${review.overlaps.length === 1 ? 'class' : 'classes'} detected`
+                  }
+                </div>
+                <div class="row-sub" style="color:var(--amber-text); margin-top:2px;">
+                  Tap any row to adjust, or save anyway if the overlap is intentional.
+                </div>
+              </div>
+            `
+            : ''
+        }
+
         <div class="card card-pad" style="padding:12px;">
           <div class="eyebrow" style="margin-bottom:8px;">DETECTED WEEK · ${hasSunday ? 'MON – SUN' : 'MON – SAT'}</div>
-          <div style="display:grid; grid-template-columns:repeat(${previewDays.length}, 1fr); gap:6px; height:96px; background:#F5F7F6; padding:8px; border-radius:14px; position:relative;">
+          <div style="display:grid; grid-template-columns:repeat(${previewDays.length}, 1fr); gap:6px; height:96px; background:var(--app-bg); padding:8px; border-radius:14px; position:relative;">
             ${previewDays
               .map((dayIdx) => {
                 const dayDrafts = drafts.filter((d) => Array.isArray(d.days) && d.days.includes(dayIdx));
@@ -531,7 +562,7 @@ export function renderOcrReviewScreen(state) {
                         const e = Math.max(s + 15, Math.min(DAY_WINDOW_END, Number(d.end) || s + 60));
                         const top = Math.max(0, Math.min(86, ((s - DAY_WINDOW_START) / totalSpan) * 100));
                         const height = Math.max(14, Math.min(100 - top, ((e - s) / totalSpan) * 100));
-                        const isFlagged = d.flag === 'check_time';
+                        const isFlagged = Boolean(d.flag === 'check_time' || isOcrDraftInvalid(d));
                         const shortLabel = `${getCompactBlockLabel(d)}${isFlagged ? '?' : ''}`;
                         return `<div class="wk-block ${isFlagged ? 'amber' : 'busy'}" style="top:${top.toFixed(1)}%; height:${height.toFixed(1)}%; font-size:9px;">${escapeHtml(shortLabel)}</div>`;
                       })
@@ -546,24 +577,36 @@ export function renderOcrReviewScreen(state) {
         <div class="card card-pad" style="padding:6px 14px;">
           ${drafts
             .map((d) => {
-              const daysStr = (d.days || []).map((idx) => WEEKDAY_SHORT[idx]).join(' · ');
-              const timeStr = `${formatTime12(d.start).replace(' AM', '').replace(' PM', '')} – ${formatTime12(d.end)}`;
-              const isFlagged = d.flag === 'check_time';
+              const daysStr = (d.days || []).length > 0
+                ? d.days.map((idx) => WEEKDAY_SHORT[idx]).join(' · ')
+                : 'Day needed';
+              const hasValidTimes =
+                Number.isInteger(Number(d.start)) &&
+                Number.isInteger(Number(d.end)) &&
+                d.start !== null &&
+                d.end !== null;
+              const timeStr = d.isTba
+                ? 'TBA'
+                : hasValidTimes
+                ? `${formatTime12(d.start).replace(' AM', '').replace(' PM', '')} – ${formatTime12(d.end)}`
+                : 'Time needed';
+              const isFlagged = Boolean(d.flag === 'check_time' || isOcrDraftInvalid(d));
+              const reasonText = d.flagReason || (isOcrDraftInvalid(d) ? 'Missing or invalid required field' : 'Check time');
 
               if (isFlagged) {
                 return `
                   <button
                     type="button"
                     class="row"
-                    style="width:100%; background:#FFF1D6; margin:4px 0; padding:12px 10px; border-radius:14px; border:1.5px solid #F2B34C; text-align:left; cursor:pointer;"
+                    style="width:100%; background:var(--amber-soft); margin:4px 0; padding:12px 10px; border-radius:14px; border:1.5px solid var(--amber); text-align:left; cursor:pointer;"
                     data-action="edit-ocr-draft-row"
                     data-draft-id="${escapeHtml(d.id)}"
                   >
                     <div class="row-body">
-                      <div class="row-title clamp-2" style="color:#5C3A00;">${escapeHtml(d.short || d.title)}</div>
-                      <div class="row-sub" style="color:#5C3A00;">${escapeHtml(daysStr)} · ${escapeHtml(timeStr)}? · Check time</div>
+                      <div class="row-title clamp-2" style="color:var(--amber-text);">${escapeHtml(d.short || d.title)}</div>
+                      <div class="row-sub" style="color:var(--amber-text);">${escapeHtml(daysStr)} · ${escapeHtml(timeStr)}? · ${escapeHtml(reasonText)}</div>
                     </div>
-                    <span class="pill-amber">Check time</span>
+                    <span class="pill-amber">Check</span>
                   </button>
                 `;
               }
@@ -582,18 +625,45 @@ export function renderOcrReviewScreen(state) {
                       d.detail ? ` · ${escapeHtml(d.detail)}` : d.room ? ` · ${escapeHtml(d.room)}` : ''
                     }</div>
                   </div>
-                  <span style="color:#1FB86B;">${ICONS.check}</span>
+                  <span style="color:var(--free-outline);">${ICONS.check}</span>
                 </button>
               `;
             })
             .join('')}
         </div>
 
-        <div style="display:grid; grid-template-columns:1fr 1.6fr; gap:10px; margin-top:4px;">
+        ${
+          hasExistingSchedule
+            ? `
+              <div class="card card-pad" style="padding:12px 14px;" data-bind="ocr-import-strategy">
+                <div class="eyebrow" style="margin-bottom:8px;">BEFORE SAVING (${existingEntries.length} EXISTING ${existingEntries.length === 1 ? 'CLASS' : 'CLASSES'})</div>
+                <div class="theme-segmented" role="radiogroup" aria-label="Import save mode" style="grid-template-columns:repeat(2, 1fr);">
+                  <button
+                    type="button"
+                    class="theme-seg-btn ${strategy === 'replace' ? 'active' : ''}"
+                    role="radio"
+                    aria-checked="${strategy === 'replace' ? 'true' : 'false'}"
+                    data-action="set-ocr-import-strategy"
+                    data-strategy="replace"
+                  >Replace existing</button>
+                  <button
+                    type="button"
+                    class="theme-seg-btn ${strategy === 'merge' ? 'active' : ''}"
+                    role="radio"
+                    aria-checked="${strategy === 'merge' ? 'true' : 'false'}"
+                    data-action="set-ocr-import-strategy"
+                    data-strategy="merge"
+                  >Add to existing</button>
+                </div>
+              </div>
+            `
+            : ''
+        }
+
+        <div style="display:grid; grid-template-columns:1fr 1.6fr; gap:10px; margin-top:4px; padding:0 16px;">
           <button
             type="button"
-            class="btn-secondary"
-            style="background:#FFF; border-radius:999px;"
+            class="btn-secondary btn-auth-secondary"
             data-action="retake-timetable-photo"
           >Retake photo</button>
           <button

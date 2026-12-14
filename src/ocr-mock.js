@@ -114,28 +114,47 @@ export function cancelPendingOcr() {
 function normalizeClientOcrDrafts(rawList = []) {
   if (!Array.isArray(rawList)) return [];
   return rawList
-    .filter((item) => item && typeof item === 'object' && String(item.title || item.short || '').trim())
+    .filter((item) => item && typeof item === 'object' && String(item.title || item.short || item.subjectCode || '').trim())
     .map((item, idx) => {
-      const rawTitle = String(item.title || item.short || '').trim();
+      const subjectCode = String(item.subjectCode || item.code || '').trim();
+      const rawTitle = String(item.title || item.short || subjectCode || '').trim();
       const parsed = parseScheduleTitle(rawTitle);
       const detail = String(item.detail ?? item.room ?? parsed.detail ?? '').trim();
-      const short = String(item.short || parsed.short || rawTitle).trim();
+      const short = String(item.short || parsed.short || subjectCode || rawTitle).trim();
       const days = Array.isArray(item.days)
         ? item.days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
         : typeof item.day === 'number'
         ? [item.day]
         : [];
-      const needsReview = Boolean(item.needsReview || item.flag === 'check_time');
+      const start = item.start === null || item.start === undefined ? null : Number(item.start);
+      const end = item.end === null || item.end === undefined ? null : Number(item.end);
+      const invalidTime =
+        start === null ||
+        end === null ||
+        !Number.isInteger(start) ||
+        !Number.isInteger(end) ||
+        start < 0 ||
+        end > 1440 ||
+        end <= start;
+      const invalidRequired = Boolean(item.invalidRequired || invalidTime || days.length === 0 || (!rawTitle && !subjectCode));
+      const needsReview = Boolean(item.needsReview || item.flag === 'check_time' || invalidRequired);
       return {
         id: item.id || `ocr-${idx + 1}`,
+        subjectCode: subjectCode || short,
         title: parsed.title || rawTitle,
         short,
         detail,
-        code: item.code || short,
-        room: detail,
+        code: subjectCode || short,
+        room: item.room || detail,
+        section: item.section || null,
+        instructor: item.instructor || null,
+        meetingType: item.meetingType || null,
         days,
-        start: Number(item.start),
-        end: Number(item.end),
+        start: Number.isInteger(start) ? start : null,
+        end: Number.isInteger(end) ? end : null,
+        amPmAmbiguous: Boolean(item.amPmAmbiguous),
+        isTba: Boolean(item.isTba),
+        invalidRequired,
         repeat: item.repeat || 'weekly',
         notes: item.notes || '',
         needsReview,
@@ -323,12 +342,90 @@ export async function scanTimetableImage({
 export const runMockOcr = scanTimetableImage;
 export const runTimetableOcr = scanTimetableImage;
 
+export function isOcrDraftInvalid(d) {
+  if (!d || typeof d !== 'object') return true;
+  const hasId = Boolean(String(d.title || d.short || d.subjectCode || d.code || '').trim());
+  const days = Array.isArray(d.days)
+    ? d.days.filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
+    : typeof d.day === 'number' && d.day >= 0 && d.day <= 6
+    ? [d.day]
+    : [];
+  const start = d.start === null || d.start === undefined ? NaN : Number(d.start);
+  const end = d.end === null || d.end === undefined ? NaN : Number(d.end);
+  const validTimes = Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end <= 1440 && end > start;
+  return !hasId || days.length === 0 || !validTimes;
+}
+
 export function countFlaggedOcrDrafts(drafts = []) {
   if (!Array.isArray(drafts)) return 0;
-  return drafts.filter((d) => Boolean(d.flag || d.needsCheck)).length;
+  return drafts.filter((d) => Boolean(d.flag || d.needsCheck || isOcrDraftInvalid(d))).length;
 }
 
 export function canSaveOcrDrafts(drafts = []) {
   if (!Array.isArray(drafts) || drafts.length === 0) return false;
   return countFlaggedOcrDrafts(drafts) === 0;
+}
+
+export function analyzeOcrDraftsForReview(drafts = [], existingEntries = [], strategy = 'replace') {
+  const list = Array.isArray(drafts) ? drafts : [];
+  const flaggedCount = countFlaggedOcrDrafts(list);
+  const invalidCount = list.filter((d) => isOcrDraftInvalid(d)).length;
+  const overlaps = [];
+  const duplicates = [];
+
+  const expand = (items, source) => {
+    const out = [];
+    for (const item of items || []) {
+      if (!item || typeof item !== 'object') continue;
+      const start = Number(item.start);
+      const end = Number(item.end);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) continue;
+      const days = Array.isArray(item.days)
+        ? item.days
+        : typeof item.day === 'number'
+        ? [item.day]
+        : typeof item.dayIndex === 'number'
+        ? [item.dayIndex]
+        : [];
+      const label = String(item.short || item.subjectCode || item.code || item.title || '').trim();
+      for (const day of days) {
+        if (!Number.isInteger(day) || day < 0 || day > 6) continue;
+        out.push({ id: item.id, label, day, start, end, source });
+      }
+    }
+    return out;
+  };
+
+  const draftSlots = expand(list, 'draft');
+  const existingSlots = strategy === 'merge' ? expand(existingEntries, 'existing') : [];
+
+  for (let i = 0; i < draftSlots.length; i += 1) {
+    for (let j = i + 1; j < draftSlots.length; j += 1) {
+      const a = draftSlots[i];
+      const b = draftSlots[j];
+      if (a.day !== b.day) continue;
+      if (a.start === b.start && a.end === b.end && a.label.toLowerCase() === b.label.toLowerCase()) {
+        duplicates.push({ a: a.label, b: b.label, day: a.day, start: a.start, end: a.end });
+      } else if (a.start < b.end && b.start < a.end) {
+        overlaps.push({ a: a.label, b: b.label, day: a.day, start: Math.max(a.start, b.start), end: Math.min(a.end, b.end) });
+      }
+    }
+    for (const ex of existingSlots) {
+      const a = draftSlots[i];
+      if (a.day !== ex.day) continue;
+      if (a.start === ex.start && a.end === ex.end && a.label.toLowerCase() === ex.label.toLowerCase()) {
+        duplicates.push({ a: a.label, b: ex.label, day: a.day, start: a.start, end: a.end, vsExisting: true });
+      } else if (a.start < ex.end && ex.start < a.end) {
+        overlaps.push({ a: a.label, b: ex.label, day: a.day, start: Math.max(a.start, ex.start), end: Math.min(a.end, ex.end), vsExisting: true });
+      }
+    }
+  }
+
+  return {
+    canSave: list.length > 0 && flaggedCount === 0 && invalidCount === 0,
+    flaggedCount,
+    invalidCount,
+    overlaps,
+    duplicates
+  };
 }

@@ -1831,8 +1831,23 @@ function bindAppEvents(phoneFrame) {
         break;
       }
 
+      case 'set-ocr-import-strategy': {
+        haptics.light();
+        const nextStrategy = actionEl.getAttribute('data-strategy') === 'merge' ? 'merge' : 'replace';
+        repo.dispatch('SET_UI', { ocrImportStrategy: nextStrategy });
+        renderCurrentScreen();
+        break;
+      }
+
       case 'save-ocr-timetable': {
-        const res = repo.dispatch('SAVE_OCR_TIMETABLE', {});
+        const st = repo.getState();
+        const existingCount = (st.user?.entries || []).length;
+        const strategy =
+          st.ui?.ocrImportStrategy || (existingCount === 0 || st.session?.onboarding ? 'replace' : 'merge');
+        const res = repo.dispatch('SAVE_OCR_TIMETABLE', {
+          strategy,
+          allowOverlaps: true
+        });
         if (res.ok) {
           cleanupImportedPhoto();
           haptics.success();

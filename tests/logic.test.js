@@ -22,7 +22,7 @@ import {
   getWeekRangeLabel
 } from '../src/time.js';
 import { copyToClipboard, shareInviteLink, isUserCancellation, pickTimetablePhoto } from '../src/native.js';
-import { scanTimetableImage } from '../src/ocr-mock.js';
+import { scanTimetableImage, analyzeOcrDraftsForReview } from '../src/ocr-mock.js';
 import { signInWithGoogle, isGoogleSignInConfigured, resolveGoogleClientId, resetGoogleScriptLoaderForTest } from '../src/auth-google.js';
 import { selectOverlapViewData } from '../src/store.js';
 import { renderBaseScreenContent } from '../src/screens/index.js';
@@ -35,7 +35,7 @@ import { overlap } from '../src/overlap.js';
 import { validateClassEntry, validateUsername, validateAuthForm, validateGroupName, validateProposalInput, validateShareLinkConfig, validateAccessRuleInput } from '../src/validators.js';
 import { repo, selectFriendsAvailability, generateSecureToken, STORAGE_KEY, THEME_STORAGE_KEY, loadThemeMode } from '../src/store.js';
 import { storageBridge } from '../src/native.js';
-import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase, extractJsonFromGeminiText } from '../server.js';
+import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase, extractJsonFromGeminiText, normalizeGeminiOcrClasses, parseOcrDayTokens, parseOcrTimeWithMeta, detectOcrConfusable, isNoiseOcrEntry } from '../server.js';
 import { createDatabaseClient, createLocalFileAdapter, normalizePostgresConnectionConfig } from '../db/client.js';
 import { buildSeedRecords, seedDatabaseIfEmpty, hashPassword, hashLegacySha256, verifyPassword } from '../db/init.js';
 import vercelApiHandler from '../api/[...route].js';
@@ -3004,6 +3004,97 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         if (prevModel === undefined) delete process.env.GEMINI_MODEL;
         else process.env.GEMINI_MODEL = prevModel;
       }
+    });
+
+    it('parses compound day codes, 12:00NN noon, TBA, missing AM/PM, O/0 & I/1 confusables, and filters noise without fabricating values', () => {
+      // Compound & full day codes
+      expect(parseOcrDayTokens('MWF')).toEqual([0, 2, 4]);
+      expect(parseOcrDayTokens('TTH')).toEqual([1, 3]);
+      expect(parseOcrDayTokens('MW')).toEqual([0, 2]);
+      expect(parseOcrDayTokens('TW')).toEqual([1, 2]);
+      expect(parseOcrDayTokens('Saturday')).toEqual([5]);
+      expect(parseOcrDayTokens('M/W/F')).toEqual([0, 2, 4]);
+
+      // 12:00NN, 24h, TBA, and missing AM/PM
+      expect(parseOcrTimeWithMeta('12:00NN')).toMatchObject({ minutes: 720, isTba: false, amPmAmbiguous: false });
+      expect(parseOcrTimeWithMeta('13:30')).toMatchObject({ minutes: 810, isTba: false, amPmAmbiguous: false });
+      expect(parseOcrTimeWithMeta('TBA')).toMatchObject({ minutes: null, isTba: true });
+      expect(parseOcrTimeWithMeta('1:30')).toMatchObject({ amPmAmbiguous: true, suggestedMinutes: 810 });
+
+      // Confusables detected without silent rewrite
+      expect(detectOcrConfusable('ITEC3O7')).toContain('O vs 0');
+      expect(detectOcrConfusable('1TEC307')).toContain('1 vs I');
+      expect(detectOcrConfusable('ITEC307')).toBeNull();
+
+      // Noise filtering
+      expect(isNoiseOcrEntry('', 'BREAK')).toBe(true);
+      expect(isNoiseOcrEntry('', 'TOTAL UNITS: 21')).toBe(true);
+      expect(isNoiseOcrEntry('', 'Tuition & Lab Fee')).toBe(true);
+      expect(isNoiseOcrEntry('ITEC307', 'Web Systems')).toBe(false);
+
+      // End-to-end normalization of mixed valid, flagged, TBA, confusable, end<=start, and noise rows
+      const normalized = normalizeGeminiOcrClasses([
+        { subjectCode: '', title: 'BREAK', days: ['M'], startTime: '12:00NN', endTime: '1:00 PM', needsReview: false },
+        { subjectCode: '', title: 'TOTAL UNITS: 21', days: ['M'], startTime: '8:00 AM', endTime: '9:00 AM', needsReview: false },
+        { subjectCode: 'ITEC307', title: 'Web Systems', section: 'ZT33Am', room: 'Lab 2', instructor: 'Prof. Cruz', meetingType: 'Lab', days: ['MWF'], startTime: '10:30 AM', endTime: '12:00NN', needsReview: false },
+        { subjectCode: 'ITEC3O7', title: 'Confusable Code', days: ['TTH'], startTime: '1:30 PM', endTime: '3:00 PM', needsReview: false },
+        { subjectCode: 'CS201', title: 'Missing Meridiem', days: ['M'], startTime: '1:30', endTime: '3:00', needsReview: false },
+        { subjectCode: 'PE101', title: 'TBA Schedule', days: ['F'], startTime: 'TBA', endTime: 'TBA', needsReview: false },
+        { subjectCode: 'MATH101', title: 'Reversed Time', days: ['W'], startTime: '3:00 PM', endTime: '2:00 PM', needsReview: false }
+      ]);
+
+      expect(normalized).toHaveLength(5);
+      // Clean entry (12:00NN + MWF + optional fields)
+      expect(normalized[0]).toMatchObject({
+        subjectCode: 'ITEC307',
+        days: [0, 2, 4],
+        start: 630,
+        end: 720,
+        section: 'ZT33Am',
+        room: 'Lab 2',
+        instructor: 'Prof. Cruz',
+        meetingType: 'Lab',
+        needsReview: false,
+        flag: null
+      });
+      // Confusable kept verbatim (not silently rewritten) and flagged
+      expect(normalized[1].subjectCode).toBe('ITEC3O7');
+      expect(normalized[1].needsReview).toBe(true);
+      expect(normalized[1].flagReason).toContain('O vs 0');
+      // Missing AM/PM flagged for confirmation
+      expect(normalized[2].amPmAmbiguous).toBe(true);
+      expect(normalized[2].needsReview).toBe(true);
+      // TBA kept as null times (never fabricated) and flagged
+      expect(normalized[3].isTba).toBe(true);
+      expect(normalized[3].start).toBeNull();
+      expect(normalized[3].invalidRequired).toBe(true);
+      // Reversed time flagged as invalidRequired
+      expect(normalized[4].invalidRequired).toBe(true);
+      expect(normalized[4].flagReason).toContain('End time must be after start time');
+    });
+
+    it('analyzeOcrDraftsForReview blocks save on invalid/flagged drafts, warns on overlaps/duplicates, and allows keeping overlaps', () => {
+      const blocked = analyzeOcrDraftsForReview([
+        { id: '1', title: 'MATH101', days: [0], start: 900, end: 840, flag: null }
+      ]);
+      expect(blocked.canSave).toBe(false);
+      expect(blocked.invalidCount).toBe(1);
+
+      const overlapping = analyzeOcrDraftsForReview([
+        { id: '1', title: 'CS101', days: [0], start: 540, end: 630, flag: null },
+        { id: '2', title: 'CS102', days: [0], start: 600, end: 690, flag: null },
+        { id: '3', title: 'CS101', days: [0], start: 540, end: 630, flag: null }
+      ]);
+      expect(overlapping.canSave).toBe(true);
+      expect(overlapping.overlaps.length).toBeGreaterThanOrEqual(1);
+      expect(overlapping.duplicates.length).toBe(1);
+
+      // Verify server.js configures lean systemInstruction, maxOutputTokens, temperature: 0, and thinkingBudget: 0
+      const serverSrc = fs.readFileSync(path.resolve('server.js'), 'utf8');
+      expect(serverSrc).toContain('systemInstruction');
+      expect(serverSrc).toContain('maxOutputTokens: 2048');
+      expect(serverSrc).toContain('temperature: 0');
+      expect(serverSrc).toContain('thinkingBudget: 0');
     });
   });
 });

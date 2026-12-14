@@ -341,6 +341,62 @@ function normalizeImageMimeType(rawType, filename = '') {
   return 'image/jpeg';
 }
 
+const MAX_RASTER_DIMENSION = 1600;
+const RASTER_COMPRESS_THRESHOLD_BYTES = 800 * 1024;
+
+function compressRasterDataUrlInBrowser(dataUrl, mimeType) {
+  if (
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined' ||
+    !['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)
+  ) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width || 0;
+        const h = img.naturalHeight || img.height || 0;
+        if (!w || !h) {
+          resolve(null);
+          return;
+        }
+        const maxSide = Math.max(w, h);
+        const scale = maxSide > MAX_RASTER_DIMENSION ? MAX_RASTER_DIMENSION / maxSide : 1;
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
+        if (!compressedUrl || !compressedUrl.includes(',')) {
+          resolve(null);
+          return;
+        }
+        const compressedBase64 = compressedUrl.split(',')[1];
+        const compressedBytes = Math.floor((compressedBase64.length * 3) / 4);
+        resolve({
+          base64: compressedBase64,
+          mimeType: 'image/jpeg',
+          dataUrl: compressedUrl,
+          fileSize: compressedBytes
+        });
+      } catch (_e) {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
 async function readBlobAsBase64(file) {
   if (!file) {
     return { base64: '', mimeType: 'image/jpeg', dataUrl: '', isPdf: false, fileSize: 0 };
@@ -348,13 +404,13 @@ async function readBlobAsBase64(file) {
 
   const pdfSelected = isPdfFile(file.type, file.name);
   const rawSize = typeof file.size === 'number' ? file.size : 0;
-  if (rawSize > MAX_OCR_FILE_BYTES) {
-    throw new Error(pdfSelected ? PDF_TOO_LARGE_ERROR : IMAGE_TOO_LARGE_ERROR);
+  if (pdfSelected && rawSize > MAX_OCR_FILE_BYTES) {
+    throw new Error(PDF_TOO_LARGE_ERROR);
   }
 
   // PDFs bypass any <canvas> raster compression and are read directly as a data URL
   if (typeof FileReader !== 'undefined') {
-    return new Promise((resolve, reject) => {
+    const rawRead = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => {
         const dataUrl = typeof reader.result === 'string' ? reader.result : '';
@@ -363,16 +419,38 @@ async function readBlobAsBase64(file) {
         const mimeType = normalizeImageMimeType(file.type || headerMime, file.name);
         const isPdf = mimeType === 'application/pdf';
         const decodedBytes = rawSize || Math.floor((base64.length * 3) / 4);
-        if (decodedBytes > MAX_OCR_FILE_BYTES) {
-          reject(new Error(isPdf ? PDF_TOO_LARGE_ERROR : IMAGE_TOO_LARGE_ERROR));
-          return;
-        }
         resolve({ base64, mimeType, dataUrl, isPdf, fileSize: decodedBytes });
       };
       reader.onerror = () =>
         reject(new Error(pdfSelected ? 'Could not read selected PDF file' : 'Could not read selected image file'));
       reader.readAsDataURL(file);
     });
+
+    if (rawRead.isPdf) {
+      if (rawRead.fileSize > MAX_OCR_FILE_BYTES) {
+        throw new Error(PDF_TOO_LARGE_ERROR);
+      }
+      return rawRead;
+    }
+
+    // Downscale/compress large raster screenshots before upload to cut OCR latency and stay under 3 MB
+    if (
+      rawRead.dataUrl &&
+      (rawRead.fileSize > RASTER_COMPRESS_THRESHOLD_BYTES || rawRead.fileSize > MAX_OCR_FILE_BYTES)
+    ) {
+      const compressed = await compressRasterDataUrlInBrowser(rawRead.dataUrl, rawRead.mimeType);
+      if (compressed && compressed.fileSize > 0 && compressed.fileSize < rawRead.fileSize) {
+        if (compressed.fileSize > MAX_OCR_FILE_BYTES) {
+          throw new Error(IMAGE_TOO_LARGE_ERROR);
+        }
+        return { ...compressed, isPdf: false };
+      }
+    }
+
+    if (rawRead.fileSize > MAX_OCR_FILE_BYTES) {
+      throw new Error(IMAGE_TOO_LARGE_ERROR);
+    }
+    return rawRead;
   }
 
   // Fallback for Node/Vitest environments where FileReader is unavailable

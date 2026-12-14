@@ -678,4 +678,52 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     await expect(page.locator('#phoneFrame')).toContainText('ITEC307');
     await expect(page.locator('#phoneFrame')).toContainText('ZT33Am');
   });
+
+  test('13. OCR Review Screen blocks invalid/flagged entries, warns on overlaps while allowing save, and offers Replace vs Add', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/?inspector=1');
+
+    // 1. Seed flagged/confusable + invalid draft and verify Save is disabled on Screen 4
+    await page.evaluate(() => {
+      window.CNUFreeRepo.dispatch('SET_OCR_DRAFTS', {
+        drafts: [
+          {
+            id: 'ocr-flagged',
+            title: 'ITEC3O7',
+            short: 'ITEC3O7',
+            days: [0, 2],
+            start: 540,
+            end: 630,
+            flag: 'check_time',
+            flagReason: 'Check O vs 0 in detected text'
+          }
+        ]
+      });
+      window.navigateToScreen('4');
+    });
+    await expect(page.locator('[data-screen-id="4"]')).toBeVisible();
+    await expect(page.locator('#phoneFrame')).toContainText('Check O vs 0');
+    await expect(page.locator('[data-action="save-ocr-timetable"]')).toBeDisabled();
+
+    // 2. Seed two overlapping clean drafts while user already has existing schedule -> warning shown, Replace vs Add shown, Save enabled
+    await page.evaluate(() => {
+      window.CNUFreeRepo.dispatch('SET_OCR_DRAFTS', {
+        drafts: [
+          { id: 'ocr-a', title: 'CS101 (Rm 1)', short: 'CS101', days: [0], start: 540, end: 630, flag: null },
+          { id: 'ocr-b', title: 'CS102 (Rm 2)', short: 'CS102', days: [0], start: 600, end: 690, flag: null }
+        ]
+      });
+      window.navigateToScreen('4');
+    });
+    await expect(page.locator('[data-bind="ocr-overlap-warning"]')).toBeVisible();
+    await expect(page.locator('[data-bind="ocr-import-strategy"]')).toBeVisible();
+    await expect(page.locator('[data-action="save-ocr-timetable"]')).toBeEnabled();
+
+    // Choose "Replace existing" and save -> existing entries replaced with the 2 overlapping classes
+    await page.locator('[data-action="set-ocr-import-strategy"][data-strategy="replace"]').click();
+    await page.locator('[data-action="save-ocr-timetable"]').click();
+    await expect(page.locator('[data-screen-id="29"]')).toBeVisible();
+    const savedCount = await page.evaluate(() => (window.CNUFreeRepo.getState().user.entries || []).length);
+    expect(savedCount).toBe(2);
+  });
 });
