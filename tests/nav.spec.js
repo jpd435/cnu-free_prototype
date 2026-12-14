@@ -556,4 +556,59 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
       expect(overflowX).toBe(false);
     }
   });
+
+  test('11. Runtime /api/auth/google-config endpoint and Dark Mode switching persist across reload', async ({ page, request }) => {
+    const cfgRes = await request.get('/api/auth/google-config');
+    expect(cfgRes.status()).toBe(200);
+    const cfgBody = await cfgRes.json();
+    expect(cfgBody.ok).toBe(true);
+    expect(typeof cfgBody.clientId).toBe('string');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/?inspector=1');
+    await page.evaluate(() => window.navigateToScreen('30'));
+
+    const appearance = page.locator('[data-bind="appearance-settings"]');
+    await expect(appearance).toBeVisible();
+    const darkBtn = appearance.locator('[data-action="set-theme-mode"][data-theme-mode="dark"]');
+    const lightBtn = appearance.locator('[data-action="set-theme-mode"][data-theme-mode="light"]');
+    const systemBtn = appearance.locator('[data-action="set-theme-mode"][data-theme-mode="system"]');
+    for (const btn of [lightBtn, darkBtn, systemBtn]) {
+      const box = await btn.boundingBox();
+      expect(box.height).toBeGreaterThanOrEqual(44);
+    }
+
+    await darkBtn.click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(page.locator('html')).toHaveClass(/theme-dark/);
+    const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(darkBg).toBe('rgb(9, 20, 16)');
+
+    // Navigate across Now, Friends, and Overlap in dark mode without horizontal overflow
+    for (const screenId of ['1', '6', '2']) {
+      await page.evaluate((id) => window.navigateToScreen(id), screenId);
+      const overflowX = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      expect(overflowX).toBe(false);
+    }
+
+    // Reload and verify dark mode persists cleanly
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(page.locator('html')).toHaveClass(/theme-dark/);
+
+    // Production / also preserves dark mode without leaking demo data
+    await page.goto('/');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    const prodState = await page.evaluate(() => window.CNUFreeRepo.getState());
+    expect((prodState.friends || []).length).toBe(0);
+    expect((prodState.groups || []).length).toBe(0);
+
+    // Switch back to Light mode and verify persistence
+    await page.goto('/?inspector=1');
+    await page.evaluate(() => window.navigateToScreen('30'));
+    await page.locator('[data-action="set-theme-mode"][data-theme-mode="light"]').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  });
 });

@@ -23,16 +23,17 @@ import {
 } from '../src/time.js';
 import { copyToClipboard, shareInviteLink, isUserCancellation, pickTimetablePhoto } from '../src/native.js';
 import { scanTimetableImage } from '../src/ocr-mock.js';
-import { signInWithGoogle, isGoogleSignInConfigured } from '../src/auth-google.js';
+import { signInWithGoogle, isGoogleSignInConfigured, resolveGoogleClientId, resetGoogleScriptLoaderForTest } from '../src/auth-google.js';
 import { selectOverlapViewData } from '../src/store.js';
 import { renderBaseScreenContent } from '../src/screens/index.js';
 import { renderNowScreen } from '../src/screens/now.js';
 import { renderFriendsScreen } from '../src/screens/friends.js';
+import { renderMeScreen } from '../src/screens/me.js';
 import { setClockPreset, setClockCustom } from '../src/clock.js';
 import { canSee } from '../src/privacy.js';
 import { overlap } from '../src/overlap.js';
 import { validateClassEntry, validateUsername, validateAuthForm, validateGroupName, validateProposalInput, validateShareLinkConfig, validateAccessRuleInput } from '../src/validators.js';
-import { repo, selectFriendsAvailability, generateSecureToken, STORAGE_KEY } from '../src/store.js';
+import { repo, selectFriendsAvailability, generateSecureToken, STORAGE_KEY, THEME_STORAGE_KEY, loadThemeMode } from '../src/store.js';
 import { storageBridge } from '../src/native.js';
 import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase } from '../server.js';
 import { createDatabaseClient, createLocalFileAdapter, normalizePostgresConnectionConfig } from '../db/client.js';
@@ -2722,6 +2723,103 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(css).toMatch(/\.btn-mint\.overlap-suggest-btn\s*\{[^}]*padding:\s*12px 18px/);
       expect(css).toMatch(/\.btn-mint\.overlap-suggest-btn\s*\{[^}]*text-overflow:\s*ellipsis/);
       expect(css).toMatch(/\.window-picker-card\s*\{[^}]*padding:\s*14px 16px/);
+    });
+  });
+
+  describe('Runtime Google Client ID fallback & Dark Mode theme', () => {
+    it('GET /api/auth/google-config returns public clientId from VITE_GOOGLE_CLIENT_ID or GOOGLE_CLIENT_ID without leaking secrets', async () => {
+      const mockReqRes = (method, url) => {
+        const req = { method, url, headers: { host: 'localhost:3000' }, [Symbol.asyncIterator]: async function* () {} };
+        let status = 200;
+        let raw = '';
+        const res = {
+          writeHead(code) { status = code; },
+          end(chunk) { raw = chunk ? String(chunk) : ''; },
+          getStatus() { return status; },
+          getBody() { return raw ? JSON.parse(raw) : null; }
+        };
+        return { req, res };
+      };
+      const prevGoogle = process.env.GOOGLE_CLIENT_ID;
+      const prevVite = process.env.VITE_GOOGLE_CLIENT_ID;
+      try {
+        delete process.env.VITE_GOOGLE_CLIENT_ID;
+        process.env.GOOGLE_CLIENT_ID = 'runtime-google-client.apps.googleusercontent.com';
+
+        const { req, res } = mockReqRes('GET', '/api/auth/google-config');
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(200);
+        expect(res.getBody()).toEqual({
+          ok: true,
+          clientId: 'runtime-google-client.apps.googleusercontent.com'
+        });
+
+        process.env.VITE_GOOGLE_CLIENT_ID = 'vite-google-client.apps.googleusercontent.com';
+        const { req: req2, res: res2 } = mockReqRes('GET', '/api/auth/google-config');
+        await handleApiRequest(req2, res2);
+        expect(res2.getStatus()).toBe(200);
+        expect(res2.getBody()).toEqual({
+          ok: true,
+          clientId: 'vite-google-client.apps.googleusercontent.com'
+        });
+
+        delete process.env.VITE_GOOGLE_CLIENT_ID;
+        delete process.env.GOOGLE_CLIENT_ID;
+        const { req: req3, res: res3 } = mockReqRes('GET', '/api/auth/google-config');
+        await handleApiRequest(req3, res3);
+        expect(res3.getStatus()).toBe(200);
+        expect(res3.getBody()).toEqual({ ok: true, clientId: '' });
+      } finally {
+        if (prevGoogle === undefined) delete process.env.GOOGLE_CLIENT_ID;
+        else process.env.GOOGLE_CLIENT_ID = prevGoogle;
+        if (prevVite === undefined) delete process.env.VITE_GOOGLE_CLIENT_ID;
+        else process.env.VITE_GOOGLE_CLIENT_ID = prevVite;
+      }
+    });
+
+    it('resolveGoogleClientId fetches /api/auth/google-config when build-time VITE_GOOGLE_CLIENT_ID is empty', async () => {
+      resetGoogleScriptLoaderForTest();
+      const origFetch = globalThis.fetch;
+      let calledUrl = null;
+      globalThis.fetch = async (url) => {
+        calledUrl = url;
+        return {
+          ok: true,
+          json: async () => ({ ok: true, clientId: 'fetched-runtime-client.apps.googleusercontent.com' })
+        };
+      };
+      try {
+        const resolved = await resolveGoogleClientId();
+        expect(calledUrl).toBe('/api/auth/google-config');
+        expect(resolved).toBe('fetched-runtime-client.apps.googleusercontent.com');
+        expect(isGoogleSignInConfigured()).toBe(true);
+      } finally {
+        globalThis.fetch = origFetch;
+        resetGoogleScriptLoaderForTest();
+      }
+    });
+
+    it('persists themeMode (light/dark/system) and renders Appearance controls and dark mode CSS tokens', () => {
+      const rDark = repo.dispatch('SET_THEME_MODE', { themeMode: 'dark' });
+      expect(rDark.ok).toBe(true);
+      expect(repo.getState().ui.themeMode).toBe('dark');
+      expect(loadThemeMode()).toBe('dark');
+      expect(storageBridge.getSync(THEME_STORAGE_KEY)).toBe('dark');
+
+      const meHtml = renderMeScreen(repo.getState());
+      expect(meHtml).toContain('data-bind="appearance-settings"');
+      expect(meHtml).toContain('data-theme-mode="light"');
+      expect(meHtml).toContain('data-theme-mode="dark"');
+      expect(meHtml).toContain('data-theme-mode="system"');
+
+      const css = fs.readFileSync(path.resolve('src/styles.css'), 'utf8');
+      expect(css).toContain('[data-theme="dark"]');
+      expect(css).toContain('.theme-dark');
+      expect(css).toContain('.theme-seg-btn');
+
+      // Reset back to light so subsequent tests are unaffected
+      repo.dispatch('SET_THEME_MODE', { themeMode: 'light' });
+      expect(loadThemeMode()).toBe('light');
     });
   });
 });

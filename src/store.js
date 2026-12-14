@@ -71,6 +71,34 @@ import { canSaveOcrDrafts, createDefaultOcrDrafts } from './ocr-mock.js';
 import { storageBridge, isInspectorMode } from './native.js';
 
 export const STORAGE_KEY = 'cnu_free_v3_state';
+export const THEME_STORAGE_KEY = 'cnu_free_theme_mode';
+export const VALID_THEME_MODES = ['light', 'dark', 'system'];
+
+export function normalizeThemeMode(mode) {
+  return VALID_THEME_MODES.includes(mode) ? mode : 'light';
+}
+
+export function loadThemeMode() {
+  try {
+    const raw = storageBridge.getSync(THEME_STORAGE_KEY);
+    if (raw) {
+      return normalizeThemeMode(String(raw).trim());
+    }
+  } catch (_e) {
+    // ignore storage errors
+  }
+  return 'light';
+}
+
+export function saveThemeMode(mode) {
+  const normalized = normalizeThemeMode(mode);
+  try {
+    storageBridge.setSync(THEME_STORAGE_KEY, normalized);
+  } catch (_e) {
+    // ignore storage errors
+  }
+  return normalized;
+}
 
 /**
  * Generates an unguessable 128-bit hex token for public share links (P0 Fix #4).
@@ -275,6 +303,16 @@ function ensureScheduleRevs(state) {
   return state;
 }
 
+function applyPersistedTheme(state) {
+  if (!state || typeof state !== 'object') return state;
+  const savedTheme = loadThemeMode();
+  state.ui = {
+    ...(state.ui || {}),
+    themeMode: normalizeThemeMode(savedTheme !== 'light' ? savedTheme : state.ui?.themeMode || savedTheme)
+  };
+  return state;
+}
+
 function loadInitialStateSync() {
   const isBrowserProduction = typeof window !== 'undefined' && !isInspectorMode();
   try {
@@ -285,19 +323,19 @@ function loadInitialStateSync() {
         if (parsed?.dataMode === 'production' && parsed?.session?.apiToken) {
           const migrated = migrateState(parsed);
           migrated.dataMode = 'production';
-          return ensureScheduleRevs(migrated);
+          return applyPersistedTheme(ensureScheduleRevs(migrated));
         }
-        return ensureScheduleRevs(createProductionCleanState());
+        return applyPersistedTheme(ensureScheduleRevs(createProductionCleanState()));
       }
-      return ensureScheduleRevs(migrateState(parsed));
+      return applyPersistedTheme(ensureScheduleRevs(migrateState(parsed)));
     }
   } catch (_e) {
     // ignore corrupted storage
   }
   if (isBrowserProduction) {
-    return ensureScheduleRevs(createProductionCleanState());
+    return applyPersistedTheme(ensureScheduleRevs(createProductionCleanState()));
   }
-  return ensureScheduleRevs(createSeedState());
+  return applyPersistedTheme(ensureScheduleRevs(createSeedState()));
 }
 
 /**
@@ -2234,6 +2272,17 @@ export const repo = {
     switch (actionType) {
       case 'SET_UI': {
         _state.ui = { ..._state.ui, ...payload };
+        if (payload?.themeMode) {
+          const normalized = saveThemeMode(payload.themeMode);
+          _state.ui.themeMode = normalized;
+        }
+        break;
+      }
+
+      case 'SET_THEME_MODE': {
+        const normalized = saveThemeMode(payload?.themeMode);
+        _state.ui = { ...(_state.ui || {}), themeMode: normalized };
+        result = { ok: true, themeMode: normalized };
         break;
       }
 
@@ -2243,7 +2292,7 @@ export const repo = {
       case 'RESET_SEED':
       case 'LOAD_SAMPLE_DATA': {
         _inMemoryCredentialVerifiers.clear();
-        _state = ensureScheduleRevs(createSeedState());
+        _state = applyPersistedTheme(ensureScheduleRevs(createSeedState()));
         _forcePersistFailure = false;
         _selectorCache.clear();
         persistStateBeforeEmit(_state);
@@ -2252,7 +2301,7 @@ export const repo = {
       }
 
       case 'RESET_TO_CLEAN': {
-        _state = ensureScheduleRevs(createCleanState());
+        _state = applyPersistedTheme(ensureScheduleRevs(createCleanState()));
         _selectorCache.clear();
         persistStateBeforeEmit(_state);
         notifyListeners();
@@ -2707,7 +2756,7 @@ export const repo = {
           } catch (_e) {}
         }
         if (_state.dataMode === 'production') {
-          _state = ensureScheduleRevs(createProductionCleanState());
+          _state = applyPersistedTheme(ensureScheduleRevs(createProductionCleanState()));
           _selectorCache.clear();
         }
         _state.session = {
@@ -2740,8 +2789,10 @@ export const repo = {
           }).catch(() => {});
         }
 
-        const wiped = ensureScheduleRevs(
-          _state.dataMode === 'production' ? createProductionCleanState() : createCleanState()
+        const wiped = applyPersistedTheme(
+          ensureScheduleRevs(
+            _state.dataMode === 'production' ? createProductionCleanState() : createCleanState()
+          )
         );
         wiped.session = {
           loggedIn: false,

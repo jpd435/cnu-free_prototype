@@ -106,9 +106,9 @@ export function renderNowScreen(state) {
               <div class="eyebrow" style="color:var(--free-bright);">FREE RIGHT NOW</div>
               ${
                 (state.friends || []).length === 0
-                  ? `<div style="font-family:var(--font-display); font-size:20px; font-weight:800; color:var(--card-bg); margin-top:2px;" data-bind="now-free-count">Add friends to see who’s free</div>`
+                  ? `<div style="font-family:var(--font-display); font-size:20px; font-weight:800; color:#FFFFFF; margin-top:2px;" data-bind="now-free-count">Add friends to see who’s free</div>`
                   : avail.freeNowCount === 0
-                  ? `<div style="font-family:var(--font-display); font-size:20px; font-weight:800; color:var(--card-bg); margin-top:2px;" data-bind="now-free-count">Nobody's free right now</div>`
+                  ? `<div style="font-family:var(--font-display); font-size:20px; font-weight:800; color:#FFFFFF; margin-top:2px;" data-bind="now-free-count">Nobody's free right now</div>`
                   : ''
               }
               <div style="font-size:12px; color:var(--muted-dark); font-weight:600; margin-top:2px;" data-bind="now-hero-free-until">${escapeHtml(userDay.heroFreeUntilText)}</div>

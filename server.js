@@ -464,6 +464,14 @@ export async function handleApiRequest(req, res) {
     });
   }
 
+  // 2a-bis. GET /api/auth/google-config (Runtime public Google Client ID fallback)
+  if (method === 'GET' && pathname === '/api/auth/google-config') {
+    const clientId = String(
+      process.env.VITE_GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || ''
+    ).trim();
+    return sendJson(res, 200, { ok: true, clientId });
+  }
+
   // 2b. POST /api/auth/google (Google Identity Services ID token verification & upsert)
   if (method === 'POST' && pathname === '/api/auth/google') {
     let body;
@@ -481,7 +489,9 @@ export async function handleApiRequest(req, res) {
       return sendJson(res, 400, { ok: false, error: 'Google ID token is required' });
     }
 
-    const expectedClientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+    const expectedClientId = String(
+      process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID || ''
+    ).trim();
     if (!expectedClientId) {
       return sendJson(res, 503, {
         ok: false,

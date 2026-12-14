@@ -89,8 +89,8 @@ export function renderWelcomeScreen(state) {
         ${
           showSignedOutNotice
             ? `
-              <div style="display:inline-flex; align-items:center; gap:8px; background:#E3E8E5; padding:6px 12px; border-radius:999px; align-self:flex-start; font-size:12px; font-weight:700; color:#3E4B45;">
-                <span style="width:7px; height:7px; border-radius:50%; background:#5A6862;"></span>
+              <div style="display:inline-flex; align-items:center; gap:8px; background:var(--busy-pill); padding:6px 12px; border-radius:999px; align-self:flex-start; font-size:12px; font-weight:700; color:var(--busy-text);">
+                <span style="width:7px; height:7px; border-radius:50%; background:var(--muted);"></span>
                 You've been signed out.
               </div>
             `
@@ -137,13 +137,12 @@ export function renderWelcomeScreen(state) {
           <button type="button" class="btn-primary" data-action="open-auth-create">Create account</button>
           <button
             type="button"
-            class="btn-secondary"
-            style="background:#FFF; border:1.5px solid #D5DDD8; border-radius:999px;"
+            class="btn-secondary btn-auth-secondary"
             data-action="open-auth-signin"
           >Sign in</button>
         </div>
 
-        <p style="text-align:center; font-size:12px; color:#5A6862; margin-top:4px;">
+        <p style="text-align:center; font-size:12px; color:var(--muted); margin-top:4px;">
           Your schedule is private by default. You choose who sees it.
         </p>
       </div>

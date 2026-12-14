@@ -10,6 +10,8 @@
 export const GOOGLE_GSI_SRC = 'https://accounts.google.com/gsi/client';
 
 let _scriptLoadPromise = null;
+let _runtimeClientId = null;
+let _runtimeConfigPromise = null;
 
 export function getGoogleClientId(overrideClientId = undefined) {
   if (overrideClientId !== undefined) {
@@ -20,10 +22,48 @@ export function getGoogleClientId(overrideClientId = undefined) {
       typeof import.meta !== 'undefined' && import.meta.env
         ? import.meta.env.VITE_GOOGLE_CLIENT_ID
         : '';
-    return String(envVal || '').trim();
+    const trimmed = String(envVal || '').trim();
+    if (trimmed) return trimmed;
   } catch (_e) {
+    // fall through to runtime cache
+  }
+  return _runtimeClientId || '';
+}
+
+export async function resolveGoogleClientId(overrideClientId = undefined) {
+  if (overrideClientId !== undefined) {
+    return String(overrideClientId || '').trim();
+  }
+  const existing = getGoogleClientId();
+  if (existing) {
+    return existing;
+  }
+  if (typeof fetch !== 'function') {
     return '';
   }
+  if (_runtimeConfigPromise) {
+    return _runtimeConfigPromise;
+  }
+  _runtimeConfigPromise = (async () => {
+    try {
+      const res = await fetch('/api/auth/google-config', {
+        method: 'GET',
+        credentials: 'same-origin'
+      });
+      if (!res.ok) return '';
+      const data = await res.json();
+      const cid = typeof data?.clientId === 'string' ? data.clientId.trim() : '';
+      if (cid) {
+        _runtimeClientId = cid;
+      }
+      return cid;
+    } catch (_e) {
+      return '';
+    } finally {
+      _runtimeConfigPromise = null;
+    }
+  })();
+  return _runtimeConfigPromise;
 }
 
 export function isGoogleSignInConfigured(overrideClientId = undefined) {
@@ -32,6 +72,8 @@ export function isGoogleSignInConfigured(overrideClientId = undefined) {
 
 export function resetGoogleScriptLoaderForTest() {
   _scriptLoadPromise = null;
+  _runtimeClientId = null;
+  _runtimeConfigPromise = null;
 }
 
 export function loadGoogleIdentityScript() {
@@ -99,13 +141,13 @@ export function loadGoogleIdentityScript() {
 }
 
 export async function signInWithGoogle({ clientId = undefined, timeoutMs = 60000 } = {}) {
-  const resolvedClientId = getGoogleClientId(clientId);
+  const resolvedClientId = await resolveGoogleClientId(clientId);
   if (!resolvedClientId) {
     return {
       ok: false,
       available: false,
       idToken: null,
-      reason: 'Google Sign-In is not configured (missing VITE_GOOGLE_CLIENT_ID).'
+      reason: 'Google Sign-In is not configured (missing VITE_GOOGLE_CLIENT_ID / GOOGLE_CLIENT_ID).'
     };
   }
 

@@ -173,6 +173,7 @@ export function bootApp() {
   });
 
   repo.subscribe(() => {
+    applyThemeMode(repo.getState()?.ui?.themeMode || 'light');
     scheduleBoundaryTimer(collectAllSchedules);
     if (inspectorEnabled) {
       syncDevPrivateDropdown();
@@ -196,6 +197,8 @@ export function bootApp() {
 
   // Launch logic (Section 6.1 & P1 Fix #6: reconcile route based on session state)
   const initialState = repo.getState();
+  applyThemeMode(initialState?.ui?.themeMode || 'light');
+  bindSystemThemeListener();
   _lastStatusByPerson = capturePersonStatuses(initialState, now());
   scheduleBoundaryTimer(collectAllSchedules);
 
@@ -203,6 +206,7 @@ export function bootApp() {
 
   // Hydrate async Capacitor Preferences if running on native iOS (P1 Fix #6: re-run launch routing post-hydration)
   repo.hydrateFromNativeStorage().then(() => {
+    applyThemeMode(repo.getState()?.ui?.themeMode || 'light');
     scheduleBoundaryTimer(collectAllSchedules);
     reconcileLaunchRoute(repo.getState());
     renderCurrentScreen({ preserveTimelineScroll: false });
@@ -250,6 +254,58 @@ export function isPublicShareRoute() {
   const hash = (typeof window !== 'undefined' && window.location?.hash) || '';
   const pathname = (typeof window !== 'undefined' && window.location?.pathname) || '';
   return hash.startsWith('#/s/') || pathname.startsWith('/s/');
+}
+
+let _systemThemeBound = false;
+
+export function resolveEffectiveTheme(themeMode) {
+  const mode = themeMode === 'dark' || themeMode === 'system' ? themeMode : 'light';
+  if (mode === 'dark') return 'dark';
+  if (mode === 'system') {
+    try {
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+    } catch (_e) {
+      // fallback to light
+    }
+    return 'light';
+  }
+  return 'light';
+}
+
+export function applyThemeMode(themeMode) {
+  const mode = themeMode === 'dark' || themeMode === 'system' ? themeMode : 'light';
+  const effective = resolveEffectiveTheme(mode);
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.setAttribute('data-theme', effective);
+    document.documentElement.setAttribute('data-theme-mode', mode);
+    document.documentElement.classList.toggle('theme-dark', effective === 'dark');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', effective === 'dark' ? '#091410' : '#EEF1EF');
+    }
+  }
+  return effective;
+}
+
+function bindSystemThemeListener() {
+  if (_systemThemeBound || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return;
+  }
+  _systemThemeBound = true;
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  const onChange = () => {
+    const mode = repo.getState()?.ui?.themeMode || 'light';
+    if (mode === 'system') {
+      applyThemeMode('system');
+    }
+  };
+  if (typeof mq.addEventListener === 'function') {
+    mq.addEventListener('change', onChange);
+  } else if (typeof mq.addListener === 'function') {
+    mq.addListener(onChange);
+  }
 }
 
 export function reconcileLaunchRoute(state) {
@@ -1467,6 +1523,15 @@ function bindAppEvents(phoneFrame) {
 
       case 'open-privacy-sharing': {
         pushScreen('5');
+        break;
+      }
+
+      case 'set-theme-mode': {
+        haptics.light();
+        const nextMode = actionEl.getAttribute('data-theme-mode') || 'light';
+        repo.dispatch('SET_THEME_MODE', { themeMode: nextMode });
+        applyThemeMode(nextMode);
+        renderCurrentScreen();
         break;
       }
 

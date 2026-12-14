@@ -86,16 +86,16 @@ export function renderMeScreen(state) {
                 <div class="row-title">My week</div>
                 <div class="row-sub">Sem 1 · ${classCount} ${classCount === 1 ? 'class' : 'classes'} · ${escapeHtml(getWeekRangeLabel(currentNow))}</div>
               </div>
-              <span style="color:#5A6862;">${ICONS.chevronRight}</span>
+              <span style="color:var(--muted);">${ICONS.chevronRight}</span>
             </button>
 
             <button type="button" class="row" style="width:100%; background:none; border:none; text-align:left; cursor:pointer;" data-action="open-add-class" data-return-to="8">
-              <div class="avatar avatar-sm" style="background:#EEF1EF; color:#0B1B16;">${ICONS.plus}</div>
+              <div class="avatar avatar-sm" style="background:var(--app-bg); color:var(--ink);">${ICONS.plus}</div>
               <div class="row-body">
                 <div class="row-title">Add a class</div>
                 <div class="row-sub">Enter time and days manually</div>
               </div>
-              <span style="color:#5A6862;">${ICONS.chevronRight}</span>
+              <span style="color:var(--muted);">${ICONS.chevronRight}</span>
             </button>
 
             <button type="button" class="row" style="width:100%; background:none; border:none; text-align:left; cursor:pointer;" data-action="open-import-timetable">
@@ -104,7 +104,7 @@ export function renderMeScreen(state) {
                 <div class="row-title">Import from photo</div>
                 <div class="row-sub">Scan a screenshot of your timetable</div>
               </div>
-              <span style="color:#5A6862;">${ICONS.chevronRight}</span>
+              <span style="color:var(--muted);">${ICONS.chevronRight}</span>
             </button>
           </div>
         </div>
@@ -119,7 +119,7 @@ export function renderMeScreen(state) {
                 <div class="row-title">Who sees my schedule</div>
                 <div class="row-sub">${escapeHtml(audienceLabel)}</div>
               </div>
-              <span style="color:#5A6862;">${ICONS.chevronRight}</span>
+              <span style="color:var(--muted);">${ICONS.chevronRight}</span>
             </button>
 
             <button type="button" class="row" style="width:100%; background:none; border:none; text-align:left; cursor:pointer;" data-action="open-share-link-sheet">
@@ -128,7 +128,7 @@ export function renderMeScreen(state) {
                 <div class="row-title">Share links</div>
                 <div class="row-sub">${activeLinks.length} active${activeLinks[0] ? ` · cnufree.com/s/${escapeHtml(activeLinks[0].id)}` : ''}</div>
               </div>
-              <span style="color:#5A6862;">${ICONS.chevronRight}</span>
+              <span style="color:var(--muted);">${ICONS.chevronRight}</span>
             </button>
           </div>
         </div>
@@ -137,22 +137,56 @@ export function renderMeScreen(state) {
         <div>
           <div class="section-header" style="margin-top:0;"><span class="section-label">PREFERENCES</span></div>
           <div class="card card-pad" style="padding:4px 16px;">
+            <div class="appearance-row" data-bind="appearance-settings">
+              <div class="appearance-header">
+                <div class="row-title">Appearance</div>
+                <div class="row-sub">${
+                  (state.ui?.themeMode || 'light') === 'dark'
+                    ? 'Dark theme'
+                    : (state.ui?.themeMode || 'light') === 'system'
+                    ? 'Matches device setting'
+                    : 'Light theme'
+                }</div>
+              </div>
+              <div class="theme-segmented" role="radiogroup" aria-label="Appearance theme">
+                ${[
+                  { id: 'light', label: 'Light' },
+                  { id: 'dark', label: 'Dark' },
+                  { id: 'system', label: 'System' }
+                ]
+                  .map((opt) => {
+                    const active = (state.ui?.themeMode || 'light') === opt.id;
+                    return `
+                      <button
+                        type="button"
+                        class="theme-seg-btn ${active ? 'active' : ''}"
+                        role="radio"
+                        aria-checked="${active ? 'true' : 'false'}"
+                        data-action="set-theme-mode"
+                        data-theme-mode="${opt.id}"
+                      >${opt.label}</button>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>
+
             <button type="button" class="row" style="width:100%; background:none; border:none; text-align:left; cursor:pointer;" data-action="open-notification-settings">
               <div class="avatar avatar-sm av-peach" style="color:#5A2310;">${ICONS.bell}</div>
               <div class="row-body">
                 <div class="row-title">Notifications</div>
                 <div class="row-sub">${escapeHtml(notifSummary)}</div>
               </div>
-              <span style="color:#5A6862;">${ICONS.chevronRight}</span>
+              <span style="color:var(--muted);">${ICONS.chevronRight}</span>
             </button>
 
             <button type="button" class="row" style="width:100%; background:none; border:none; text-align:left; cursor:pointer;" data-action="open-blocked-people">
-              <div class="avatar avatar-sm" style="background:#EEF1EF; color:#3E4B45;">${ICONS.block}</div>
+              <div class="avatar avatar-sm" style="background:var(--app-bg); color:var(--secondary-text);">${ICONS.block}</div>
               <div class="row-body">
                 <div class="row-title">Blocked people</div>
                 <div class="row-sub">${blockedCount === 0 ? 'None' : `${blockedCount} blocked`}</div>
               </div>
-              <span style="color:#5A6862;">${ICONS.chevronRight}</span>
+              <span style="color:var(--muted);">${ICONS.chevronRight}</span>
             </button>
           </div>
         </div>
@@ -162,17 +196,17 @@ export function renderMeScreen(state) {
           <div class="section-header" style="margin-top:0;"><span class="section-label">ACCOUNT</span></div>
           <div class="card card-pad" style="padding:4px 16px;">
             <button type="button" class="row" style="width:100%; background:none; border:none; text-align:left; cursor:pointer;" data-action="open-delete-account-dialog">
-              <div class="avatar avatar-sm" style="background:#FDE4E4; color:#B3261E;">${ICONS.trash}</div>
+              <div class="avatar avatar-sm" style="background:var(--danger-soft); color:var(--danger);">${ICONS.trash}</div>
               <div class="row-body">
-                <div class="row-title" style="color:#B3261E;">Delete account</div>
+                <div class="row-title" style="color:var(--danger);">Delete account</div>
               </div>
-              <span style="color:#B3261E;">${ICONS.chevronRight}</span>
+              <span style="color:var(--danger);">${ICONS.chevronRight}</span>
             </button>
 
             <button type="button" class="row" style="width:100%; background:none; border:none; text-align:left; cursor:pointer;" data-action="open-sign-out-dialog">
-              <div class="avatar avatar-sm" style="background:#FDE4E4; color:#B3261E;">${ICONS.signout}</div>
+              <div class="avatar avatar-sm" style="background:var(--danger-soft); color:var(--danger);">${ICONS.signout}</div>
               <div class="row-body">
-                <div class="row-title" style="color:#B3261E;">Sign out</div>
+                <div class="row-title" style="color:var(--danger);">Sign out</div>
               </div>
             </button>
           </div>

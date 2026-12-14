@@ -88,11 +88,11 @@ export function renderFriendsScreen(state, forcedViewState = null) {
         ${
           incomingCount > 0
             ? `
-              <div class="card card-pad row" style="padding:12px 14px; background:#EDFBF3; border:1px solid #B5E8CB;">
+              <div class="card card-pad row incoming-requests-banner" style="padding:12px 14px;">
                 <div class="avatar avatar-sm av-mint" style="color:#073D22;">${incomingCount}</div>
                 <div class="row-body">
-                  <div class="row-title" style="color:#073D22;">${incomingCount} friend ${incomingCount === 1 ? 'request' : 'requests'}</div>
-                  <div class="row-sub" style="color:#0B5A33;">
+                  <div class="row-title incoming-requests-title">${incomingCount} friend ${incomingCount === 1 ? 'request' : 'requests'}</div>
+                  <div class="row-sub incoming-requests-sub">
                     ${escapeHtml(
                       state.incomingRequests
                         .map((r) => `${r.name}${r.mutualCount ? ` (${r.mutualCount} mutual)` : ''}`)

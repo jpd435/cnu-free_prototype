@@ -279,8 +279,8 @@ export function renderOverlapScreen(state) {
           bestWindow
             ? hasPrivateParticipant
               ? `
-                <div class="card card-pad" style="border:1.5px solid #1FB86B;" data-bind="overlap-summary-card">
-                  <div class="eyebrow" style="color:#0B5A33;" data-bind="overlap-best-window-eyebrow">${escapeHtml(
+                <div class="card card-pad overlap-private-card" style="border:1.5px solid var(--free-outline);" data-bind="overlap-summary-card">
+                  <div class="eyebrow" style="color:var(--free-soft-text);" data-bind="overlap-best-window-eyebrow">${escapeHtml(
                     `Shared with ${
                       overlapResult.activeParticipants
                         .filter((p) => p.id !== 'francis' && p.id !== state.user.id)
@@ -288,7 +288,7 @@ export function renderOverlapScreen(state) {
                         .join(' & ') || 'friends'
                     } only`
                   )}</div>
-                  <div style="font-family:var(--font-display); font-size:18px; font-weight:800; color:#073D22; margin:2px 0;" data-bind="overlap-best-window-title">${escapeHtml(`${dayMeta.short} ${bestWindow.formatted} · ${formatDurationLong(bestWindow.duration)}`)}</div>
+                  <div style="font-family:var(--font-display); font-size:18px; font-weight:800; color:var(--ink); margin:2px 0;" data-bind="overlap-best-window-title">${escapeHtml(`${dayMeta.short} ${bestWindow.formatted} · ${formatDurationLong(bestWindow.duration)}`)}</div>
                   <div class="row-sub" data-bind="overlap-best-window-sub">${escapeHtml(`Excludes ${firstPrivateParticipant?.firstName || 'private friend'} until they share their schedule`)}</div>
                 </div>
               `
