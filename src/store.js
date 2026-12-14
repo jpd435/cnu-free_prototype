@@ -100,6 +100,35 @@ export function saveThemeMode(mode) {
   return normalized;
 }
 
+export const PENDING_LINK_STORAGE_KEY = 'cnu_free_pending_link';
+
+export function savePendingLinkContext(ctx) {
+  if (!ctx || !ctx.type || !ctx.value) return;
+  try {
+    storageBridge.setSync(PENDING_LINK_STORAGE_KEY, JSON.stringify(ctx));
+  } catch (_e) {}
+}
+
+export function loadPendingLinkContext() {
+  try {
+    const raw = storageBridge.getSync(PENDING_LINK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && (parsed.type === 'invite' || parsed.type === 'shared') && parsed.value) {
+      return parsed;
+    }
+  } catch (_e) {}
+  return null;
+}
+
+export function clearPendingLinkContext() {
+  try {
+    storageBridge.removeSync(PENDING_LINK_STORAGE_KEY);
+  } catch (_e) {}
+}
+
+const _inFlightFriendActions = new Set();
+
 /**
  * Generates an unguessable 128-bit hex token for public share links (P0 Fix #4).
  */
@@ -2951,9 +2980,26 @@ export const repo = {
          Friend & Request Lifecycle (Addendum B §2: empty timetable on accept)
          -------------------------------------------------------------------- */
       case 'SEND_FRIEND_REQUEST': {
-        const personId = payload.personId;
-        const person = (_state.directoryPeople || []).find((p) => p.id === personId);
-        if (!person) return { ok: false };
+        const personId = String(payload.personId || payload.targetUserId || '').trim();
+        if (!personId) return { ok: false, error: 'Missing target user' };
+        let person = (_state.directoryPeople || []).find((p) => p.id === personId || p.username === personId);
+        if (!person && (payload.name || payload.username)) {
+          const fullName = String(payload.name || payload.username).trim();
+          const firstName = String(payload.firstName || fullName.split(' ')[0] || fullName).trim();
+          const username = String(payload.username || personId).trim().toLowerCase();
+          person = {
+            id: personId,
+            firstName,
+            lastName: String(payload.lastName || '').trim(),
+            name: fullName,
+            username,
+            initials: firstName.slice(0, 2).toUpperCase(),
+            avatarClass: payload.avatarClass || 'av-mint',
+            mutualCount: 0,
+            mutualText: 'Via link'
+          };
+        }
+        if (!person) return { ok: false, error: 'User not found' };
         person.relationship = 'outgoing_pending';
         person.status = 'pending';
         if (!_state.outgoingRequests.some((r) => r.id === person.id)) {
@@ -2969,6 +3015,11 @@ export const repo = {
             mutualText: person.mutualText || 'No mutual friends',
             timestamp: currentNow.epochMs
           });
+        }
+        for (const l of _state.shareLinks || []) {
+          if (l.owner?.id === person.id || l.ownerId === person.id) {
+            l.relationshipStatus = 'pending_sent';
+          }
         }
         result = {
           ok: true,
@@ -3606,12 +3657,14 @@ export const repo = {
       }
 
       case 'LOAD_EXTERNAL_SHARE_LINK': {
-        const { link, owner, entries } = payload || {};
+        const { link, owner, entries, relationshipStatus, isInviteProfile } = payload || {};
         if (link) {
           const id = link.token || link.id;
           const enriched = {
             ...link,
             id,
+            relationshipStatus: relationshipStatus || link.relationshipStatus || 'none',
+            isInviteProfile: Boolean(isInviteProfile || link.isInviteProfile),
             owner: owner || {
               id: link.ownerId || 'unknown',
               name: 'Friend',
@@ -3708,6 +3761,115 @@ export const repo = {
 
     notifyListeners();
     return result;
+  },
+
+  isFriendActionInFlight(personId) {
+    const key = String(personId || '').trim().toLowerCase();
+    return Boolean(key && _inFlightFriendActions.has(key));
+  },
+
+  async optimisticFriendAction({
+    action,
+    personId,
+    name = '',
+    username = '',
+    apiCall = null,
+    syncToServer = undefined
+  } = {}) {
+    const targetKey = String(personId || username || '').trim().toLowerCase();
+    if (!targetKey) {
+      return { ok: false, error: 'Missing target user' };
+    }
+    if (_inFlightFriendActions.has(targetKey)) {
+      return { ok: false, duplicate: true, error: 'Request already in progress' };
+    }
+
+    const actionMap = {
+      send: 'SEND_FRIEND_REQUEST',
+      accept: 'ACCEPT_FRIEND_REQUEST',
+      decline: 'DECLINE_FRIEND_REQUEST'
+    };
+    const dispatchType = actionMap[action];
+    if (!dispatchType) {
+      return { ok: false, error: 'Unsupported friend action' };
+    }
+
+    const snapshot = cloneState(_state);
+    _inFlightFriendActions.add(targetKey);
+    try {
+      const localRes = this.dispatch(dispatchType, {
+        personId: personId || targetKey,
+        name,
+        username
+      });
+      if (!localRes?.ok) {
+        return localRes || { ok: false, error: 'Could not update friend request' };
+      }
+
+      const shouldSync =
+        typeof apiCall === 'function' ||
+        (syncToServer !== false &&
+          _state.dataMode === 'production' &&
+          typeof fetch !== 'undefined' &&
+          Boolean(_state.session?.loggedIn));
+
+      if (!shouldSync) {
+        return localRes;
+      }
+
+      let apiRes;
+      if (typeof apiCall === 'function') {
+        apiRes = await apiCall();
+      } else {
+        const endpoint =
+          action === 'send'
+            ? '/api/friends/requests'
+            : action === 'accept'
+            ? `/api/friends/requests/${encodeURIComponent(personId || targetKey)}/accept`
+            : `/api/friends/requests/${encodeURIComponent(personId || targetKey)}/decline`;
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: action === 'send' ? JSON.stringify({ targetUserId: personId || targetKey, username }) : '{}'
+        });
+        let data = null;
+        try {
+          data = await resp.json();
+        } catch (_e) {}
+        apiRes = {
+          ok: Boolean(resp.ok && data?.ok !== false),
+          status: resp.status,
+          error: data?.error || (resp.ok ? null : `Request failed (HTTP ${resp.status})`)
+        };
+      }
+
+      if (!apiRes?.ok) {
+        _state = snapshot;
+        _selectorCache.clear();
+        persistStateBeforeEmit(_state);
+        notifyListeners();
+        return {
+          ok: false,
+          rolledBack: true,
+          error: apiRes?.error || 'Could not complete friend request. Changes reverted.'
+        };
+      }
+
+      return localRes;
+    } catch (err) {
+      _state = snapshot;
+      _selectorCache.clear();
+      persistStateBeforeEmit(_state);
+      notifyListeners();
+      return {
+        ok: false,
+        rolledBack: true,
+        error: err?.message || 'Network error. Changes reverted.'
+      };
+    } finally {
+      _inFlightFriendActions.delete(targetKey);
+    }
   },
 
   resetToSeed() {

@@ -1168,10 +1168,20 @@ export async function handleApiRequest(req, res) {
           return rest;
         });
 
+    let relationshipStatus = 'none';
+    const optionalToken = extractSessionToken(req);
+    if (optionalToken && typeof db.getRelationshipStatus === 'function') {
+      const viewerSession = await db.getSession(optionalToken);
+      if (viewerSession?.userId) {
+        relationshipStatus = await db.getRelationshipStatus(viewerSession.userId, owner.id);
+      }
+    }
+
     return sendJson(res, 200, {
       ok: true,
       readOnly: true,
       visibility,
+      relationshipStatus,
       link: { ...link, visibility },
       owner: {
         id: owner.id,
@@ -1181,6 +1191,107 @@ export async function handleApiRequest(req, res) {
         avatarClass: owner.avatarClass
       },
       entries: sharedEntries
+    });
+  }
+
+  // 7b. GET /api/invite/:username (Resolve shareable profile/invite link + relationship status)
+  const inviteMatch = pathname.match(/^\/api\/invite\/([^/]+)$/);
+  if (inviteMatch && method === 'GET') {
+    const rawHandle = decodeURIComponent(inviteMatch[1]).trim().toLowerCase();
+    const target = (await db.findUserByLogin(rawHandle)) || (await db.getUserById(rawHandle));
+    if (!target) {
+      return sendJson(res, 404, { ok: false, error: 'Invite user not found' });
+    }
+    let relationshipStatus = 'none';
+    let authenticated = false;
+    const optionalToken = extractSessionToken(req);
+    if (optionalToken) {
+      const viewerSession = await db.getSession(optionalToken);
+      if (viewerSession?.userId) {
+        authenticated = true;
+        if (typeof db.getRelationshipStatus === 'function') {
+          relationshipStatus = await db.getRelationshipStatus(viewerSession.userId, target.id);
+        }
+      }
+    }
+    const origin = resolvePublicOrigin(req);
+    return sendJson(res, 200, {
+      ok: true,
+      authenticated,
+      relationshipStatus,
+      inviteUrl: `${origin}/invite/${encodeURIComponent(target.username || target.id)}`,
+      owner: {
+        id: target.id,
+        username: target.username,
+        firstName: target.firstName,
+        name: target.name,
+        avatarClass: target.avatarClass
+      }
+    });
+  }
+
+  // 7c. Unified Friend Relationship Endpoints (/api/friends/*)
+  if (method === 'GET' && pathname === '/api/friends/relationships') {
+    const auth = await requireAuthSession(req, res, db);
+    if (!auth) return true;
+    const data = typeof db.listRelationships === 'function'
+      ? await db.listRelationships(auth.userId)
+      : { friends: [], incomingRequests: [], outgoingRequests: [], notifications: [] };
+    return sendJson(res, 200, { ok: true, ...data });
+  }
+
+  if (method === 'POST' && pathname === '/api/friends/requests') {
+    const auth = await requireAuthSession(req, res, db);
+    if (!auth) return true;
+    let body;
+    try {
+      body = await parseJsonBody(req);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message || 'Invalid JSON request body' });
+    }
+    const rawTarget = String(body.targetUserId || body.personId || body.username || '').trim().toLowerCase();
+    if (!rawTarget) {
+      return sendJson(res, 400, { ok: false, code: 'INVALID_TARGET', error: 'Target user is required' });
+    }
+    const targetUser = (await db.getUserById(rawTarget)) || (await db.findUserByLogin(rawTarget));
+    if (!targetUser) {
+      return sendJson(res, 404, { ok: false, code: 'USER_NOT_FOUND', error: 'Target user not found' });
+    }
+    const sendRes = await db.sendFriendRequest(auth.userId, targetUser.id);
+    if (!sendRes.ok) {
+      return sendJson(res, sendRes.statusCode || 400, {
+        ok: false,
+        code: sendRes.code,
+        error: sendRes.error
+      });
+    }
+    return sendJson(res, 201, {
+      ok: true,
+      relationshipStatus: 'pending_sent',
+      relationship: sendRes.relationship,
+      notification: sendRes.notification
+    });
+  }
+
+  const friendRespondMatch = pathname.match(/^\/api\/friends\/requests\/([^/]+)\/(accept|decline)$/);
+  if (friendRespondMatch && method === 'POST') {
+    const auth = await requireAuthSession(req, res, db);
+    if (!auth) return true;
+    const requesterId = decodeURIComponent(friendRespondMatch[1]).trim().toLowerCase();
+    const action = friendRespondMatch[2];
+    const resp = await db.respondFriendRequest(auth.userId, requesterId, action);
+    if (!resp.ok) {
+      return sendJson(res, resp.statusCode || 400, {
+        ok: false,
+        code: resp.code,
+        error: resp.error
+      });
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      status: resp.status,
+      relationshipStatus: resp.status === 'accepted' ? 'friends' : 'none',
+      requesterId: resp.requesterId
     });
   }
 

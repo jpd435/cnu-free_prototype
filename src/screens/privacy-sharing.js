@@ -564,14 +564,33 @@ function renderActivePublicShareBody(state, link, dayIndex, currentNow, userSt) 
         </span>
       </div>
       ${
-        state.session?.loggedIn && ownerPerson?.id && ownerPerson.id !== state.user?.id
+        ownerPerson?.id && (!state.session?.loggedIn || ownerPerson.id !== state.user?.id)
           ? (() => {
-              const alreadyFriend = (state.friends || []).some(
-                (f) => f.id === ownerPerson.id || f.username === ownerPerson.username
-              );
-              const alreadySent = (state.sentRequests || []).some(
-                (r) => r.id === ownerPerson.id || r.username === ownerPerson.username
-              );
+              const isInvite = Boolean(link?.isInviteProfile);
+              const linkType = isInvite ? 'invite' : 'shared';
+              const linkValue = isInvite ? (ownerPerson.username || ownerPerson.id) : (link?.token || link?.id || '');
+              if (!state.session?.loggedIn) {
+                return `
+                  <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--divider);">
+                    <button
+                      type="button"
+                      class="btn-primary"
+                      data-action="sign-in-from-share-link"
+                      data-link-type="${escapeHtml(linkType)}"
+                      data-link-value="${escapeHtml(linkValue)}"
+                    >Sign in to add ${escapeHtml(ownerPerson.firstName || ownerPerson.name || 'friend')}</button>
+                  </div>
+                `;
+              }
+              const alreadyFriend =
+                link?.relationshipStatus === 'friends' ||
+                (state.friends || []).some((f) => f.id === ownerPerson.id || f.username === ownerPerson.username);
+              const alreadySent =
+                link?.relationshipStatus === 'pending_sent' ||
+                (state.outgoingRequests || []).some((r) => r.id === ownerPerson.id || r.username === ownerPerson.username);
+              const incomingReq =
+                link?.relationshipStatus === 'pending_received' ||
+                (state.incomingRequests || []).some((r) => r.id === ownerPerson.id || r.username === ownerPerson.username);
               return `
                 <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--divider);">
                   ${
@@ -579,6 +598,15 @@ function renderActivePublicShareBody(state, link, dayIndex, currentNow, userSt) 
                       ? `<span class="pill-free-soft" data-bind="share-friend-status">Connected as friends</span>`
                       : alreadySent
                       ? `<span class="pill-busy" data-bind="share-friend-status">Friend request sent</span>`
+                      : incomingReq
+                      ? `
+                        <button
+                          type="button"
+                          class="btn-primary"
+                          data-action="accept-friend-request"
+                          data-person-id="${escapeHtml(ownerPerson.id)}"
+                        >Accept friend request</button>
+                      `
                       : `
                         <button
                           type="button"

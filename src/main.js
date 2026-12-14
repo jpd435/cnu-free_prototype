@@ -20,7 +20,10 @@ import {
   repo,
   selectFriendsAvailability,
   selectNowBestWindow,
-  selectOverlapViewData
+  selectOverlapViewData,
+  savePendingLinkContext,
+  loadPendingLinkContext,
+  clearPendingLinkContext
 } from './store.js';
 import {
   SCREEN_META,
@@ -329,6 +332,85 @@ export function reconcileLaunchRoute(state) {
   }
 }
 
+export async function openResolvedLinkTarget(type, value) {
+  const cleanVal = String(value || '').trim();
+  if (!cleanVal) return false;
+  const state = repo.getState();
+  const tokenHeader = state.session?.apiToken
+    ? { Authorization: `Bearer ${state.session.apiToken}` }
+    : {};
+
+  if (type === 'invite') {
+    if (typeof fetch !== 'undefined') {
+      try {
+        const res = await fetch(`/api/invite/${encodeURIComponent(cleanVal)}`, {
+          credentials: 'same-origin',
+          headers: tokenHeader
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.ok && data.owner) {
+            const inviteId = `invite_${data.owner.id}`;
+            repo.dispatch('LOAD_EXTERNAL_SHARE_LINK', {
+              link: {
+                id: inviteId,
+                token: inviteId,
+                ownerId: data.owner.id,
+                audience: 'free_busy',
+                visibility: 'busy_free',
+                revoked: false,
+                expiresAt: Date.now() + 365 * 86400000,
+                expiresLabel: 'Active invite',
+                isInviteProfile: true
+              },
+              owner: data.owner,
+              entries: [],
+              relationshipStatus: data.relationshipStatus || 'none',
+              isInviteProfile: true
+            });
+            repo.dispatch('SET_UI', { activeShareLinkId: inviteId, sharePreviewMode: false });
+            jumpToView('38');
+            return true;
+          }
+        }
+      } catch (_e) {}
+    }
+    if (state.session?.loggedIn) {
+      repo.dispatch('SET_UI', { findFriendsQuery: cleanVal });
+      pushScreen('10');
+      return true;
+    }
+    resetStacksTo('26');
+    return false;
+  }
+
+  // type === 'shared'
+  if (typeof fetch !== 'undefined') {
+    try {
+      const res = await fetch(`/api/shared-links/${encodeURIComponent(cleanVal)}`, {
+        credentials: 'same-origin',
+        headers: tokenHeader
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.ok) {
+          repo.dispatch('LOAD_EXTERNAL_SHARE_LINK', data);
+        }
+      }
+    } catch (_e) {}
+  }
+  repo.dispatch('SET_UI', { activeShareLinkId: cleanVal, sharePreviewMode: false });
+  jumpToView('38');
+  return true;
+}
+
+export async function resumePendingLinkAfterAuth() {
+  const pending = loadPendingLinkContext();
+  if (!pending) return false;
+  clearPendingLinkContext();
+  return openResolvedLinkTarget(pending.type, pending.value);
+}
+
 export async function checkShareRoute() {
   const hash = (typeof window !== 'undefined' && window.location?.hash) || '';
   const pathname = (typeof window !== 'undefined' && window.location?.pathname) || '';
@@ -345,35 +427,13 @@ export async function checkShareRoute() {
   } else if (pathname.startsWith('/invite/')) {
     const inviteHandle = pathname.slice(8).replace(/^\/+/, '').split('/')[0].split('?')[0];
     if (inviteHandle) {
-      const st = repo.getState();
-      if (st.session?.loggedIn) {
-        repo.dispatch('SET_UI', { findFriendsQuery: inviteHandle });
-        pushScreen('10');
-      } else {
-        resetStacksTo('26');
-      }
+      await openResolvedLinkTarget('invite', inviteHandle);
       return;
     }
   }
 
   if (token) {
-    const state = repo.getState();
-    const existing = (state.shareLinks || []).find((l) => l.id === token || l.token === token);
-    if (!existing && typeof fetch !== 'undefined') {
-      try {
-        const res = await fetch(`/api/shared-links/${encodeURIComponent(token)}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.ok) {
-            repo.dispatch('LOAD_EXTERNAL_SHARE_LINK', data);
-          }
-        }
-      } catch (_e) {
-        // offline or mock fallback
-      }
-    }
-    repo.dispatch('SET_UI', { activeShareLinkId: token, sharePreviewMode: false });
-    jumpToView('38');
+    await openResolvedLinkTarget('shared', token);
   }
 }
 
@@ -1034,9 +1094,15 @@ function bindAppEvents(phoneFrame) {
 
       case 'send-friend-request': {
         const personId = actionEl.getAttribute('data-person-id');
-        const res = repo.dispatch('SEND_FRIEND_REQUEST', { personId });
-        haptics.success();
-        if (res.toast) showToast(res.toast);
+        const res = await repo.optimisticFriendAction({ action: 'send', personId });
+        if (res.duplicate) break;
+        if (res.ok) {
+          haptics.success();
+          if (res.toast) showToast(res.toast);
+        } else if (res.error) {
+          haptics.warning();
+          showToast(res.error);
+        }
         renderCurrentScreen();
         break;
       }
@@ -1067,24 +1133,36 @@ function bindAppEvents(phoneFrame) {
 
       case 'accept-friend-request': {
         const personId = actionEl.getAttribute('data-person-id');
-        const res = repo.dispatch('ACCEPT_FRIEND_REQUEST', { personId });
-        haptics.success();
-        if (res.toast) showToast(res.toast);
+        const res = await repo.optimisticFriendAction({ action: 'accept', personId });
+        if (res.duplicate) break;
+        if (res.ok) {
+          haptics.success();
+          if (res.toast) showToast(res.toast);
+        } else if (res.error) {
+          haptics.warning();
+          showToast(res.error);
+        }
         renderCurrentScreen();
         break;
       }
 
       case 'decline-friend-request': {
         const personId = actionEl.getAttribute('data-person-id');
-        const res = repo.dispatch('DECLINE_FRIEND_REQUEST', { personId });
-        haptics.light();
-        showToast(res.toast, {
-          canUndo: true,
-          onUndo: () => {
-            repo.undoLastAction();
-            renderCurrentScreen();
-          }
-        });
+        const res = await repo.optimisticFriendAction({ action: 'decline', personId });
+        if (res.duplicate) break;
+        if (res.ok) {
+          haptics.light();
+          showToast(res.toast, {
+            canUndo: true,
+            onUndo: () => {
+              repo.undoLastAction();
+              renderCurrentScreen();
+            }
+          });
+        } else if (res.error) {
+          haptics.warning();
+          showToast(res.error);
+        }
         renderCurrentScreen();
         break;
       }
@@ -1428,19 +1506,39 @@ function bindAppEvents(phoneFrame) {
         const ownerName = actionEl.getAttribute('data-owner-name') || ownerId;
         const ownerUsername = actionEl.getAttribute('data-owner-username') || ownerId;
         if (ownerId) {
-          haptics.light();
-          const res = repo.dispatch('SEND_FRIEND_REQUEST', {
+          const res = await repo.optimisticFriendAction({
+            action: 'send',
             personId: ownerId,
             name: ownerName,
             username: ownerUsername
           });
+          if (res.duplicate) break;
           if (res.ok) {
+            haptics.success();
             showToast(res.toast || `Friend request sent to ${ownerName}`);
           } else if (res.error) {
+            haptics.warning();
             showToast(res.error);
           }
           renderCurrentScreen();
         }
+        break;
+      }
+
+      case 'sign-in-from-share-link': {
+        const linkType = actionEl.getAttribute('data-link-type') === 'invite' ? 'invite' : 'shared';
+        const linkValue = actionEl.getAttribute('data-link-value') || '';
+        if (linkValue) {
+          savePendingLinkContext({ type: linkType, value: linkValue });
+        }
+        repo.dispatch('SET_UI', {
+          authMode: 'signin',
+          authErrors: {},
+          googleAuthError: null,
+          googleAuthLoading: false,
+          forgotPasswordExpanded: false
+        });
+        pushScreen('27');
         break;
       }
 
@@ -1683,7 +1781,10 @@ function bindAppEvents(phoneFrame) {
           }
 
           haptics.success();
-          resetStacksTo(storeRes.nextScreen || '1');
+          const resumedGoogle = await resumePendingLinkAfterAuth();
+          if (!resumedGoogle) {
+            resetStacksTo(storeRes.nextScreen || '1');
+          }
         } catch (err) {
           repo.dispatch('SET_UI', {
             googleAuthLoading: false,
@@ -1812,7 +1913,10 @@ function bindAppEvents(phoneFrame) {
             authForm: { ...(repo.getState().ui.authForm || {}), password: '' }
           });
           haptics.success();
-          resetStacksTo('1');
+          const resumed = await resumePendingLinkAfterAuth();
+          if (!resumed) {
+            resetStacksTo('1');
+          }
           break;
         }
         const res = repo.dispatch('AUTH_SUBMIT', { mode: state.ui.authMode });

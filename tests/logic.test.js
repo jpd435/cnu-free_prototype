@@ -3270,4 +3270,135 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(nativeSrc).toContain('MAX_RASTER_DIMENSION = 1280');
     });
   });
+
+  describe('Unified friend requests, invite/share link resolution & optimistic rollback', () => {
+    it('runs full /api/invite/:username + /api/friends/requests + accept/decline pipeline with duplicate/auth checks', async () => {
+      await resetDatabase();
+      const mockReqRes = (method, url, body = null, extraHeaders = {}) => {
+        const rawBody = body ? JSON.stringify(body) : '';
+        const req = {
+          method,
+          url,
+          headers: { host: 'cnu-free.vercel.app', 'x-forwarded-proto': 'https', ...extraHeaders },
+          [Symbol.asyncIterator]: async function* () {
+            if (rawBody) yield Buffer.from(rawBody, 'utf8');
+          },
+          on(ev, cb) {
+            if (ev === 'data' && rawBody) cb(Buffer.from(rawBody, 'utf8'));
+            if (ev === 'end') cb();
+          }
+        };
+        let status = 200;
+        let raw = '';
+        const res = {
+          writeHead(code) { status = code; },
+          end(chunk) { raw = chunk ? String(chunk) : ''; },
+          getStatus() { return status; },
+          getBody() { return raw ? JSON.parse(raw) : null; }
+        };
+        return { req, res };
+      };
+
+      // Register Alice & Bob
+      const regA = mockReqRes('POST', '/api/auth/register', { firstName: 'Alice', lastName: 'Tan', username: 'alicetan', password: 'Password123!' });
+      await handleApiRequest(regA.req, regA.res);
+      const alice = regA.res.getBody();
+      const aliceAuth = { authorization: `Bearer ${alice.token}` };
+
+      const regB = mockReqRes('POST', '/api/auth/register', { firstName: 'Bob', lastName: 'Lim', username: 'boblim', password: 'Password123!' });
+      await handleApiRequest(regB.req, regB.res);
+      const bob = regB.res.getBody();
+      const bobAuth = { authorization: `Bearer ${bob.token}` };
+
+      // 1. Unauthenticated POST /api/friends/requests -> 401
+      const unauth = mockReqRes('POST', '/api/friends/requests', { targetUserId: alice.user.id });
+      await handleApiRequest(unauth.req, unauth.res);
+      expect(unauth.res.getStatus()).toBe(401);
+
+      // 2. GET /api/invite/alicetan as Bob -> relationshipStatus: 'none', active origin inviteUrl
+      const invBefore = mockReqRes('GET', '/api/invite/alicetan', null, bobAuth);
+      await handleApiRequest(invBefore.req, invBefore.res);
+      expect(invBefore.res.getStatus()).toBe(200);
+      expect(invBefore.res.getBody()).toMatchObject({
+        ok: true,
+        authenticated: true,
+        relationshipStatus: 'none',
+        inviteUrl: 'https://cnu-free.vercel.app/invite/alicetan'
+      });
+
+      // 3. Self-request rejected (400)
+      const selfReq = mockReqRes('POST', '/api/friends/requests', { targetUserId: bob.user.id }, bobAuth);
+      await handleApiRequest(selfReq.req, selfReq.res);
+      expect(selfReq.res.getStatus()).toBe(400);
+
+      // 4. Bob sends friend request to Alice -> 201 + notification created
+      const sendReq = mockReqRes('POST', '/api/friends/requests', { targetUserId: alice.user.id }, bobAuth);
+      await handleApiRequest(sendReq.req, sendReq.res);
+      expect(sendReq.res.getStatus()).toBe(201);
+      expect(sendReq.res.getBody().relationshipStatus).toBe('pending_sent');
+
+      // Duplicate request rejected (409)
+      const dupReq = mockReqRes('POST', '/api/friends/requests', { targetUserId: alice.user.id }, bobAuth);
+      await handleApiRequest(dupReq.req, dupReq.res);
+      expect(dupReq.res.getStatus()).toBe(409);
+
+      // GET /api/invite/alicetan as Bob now shows pending_sent; Alice sees pending_received
+      const invSent = mockReqRes('GET', '/api/invite/alicetan', null, bobAuth);
+      await handleApiRequest(invSent.req, invSent.res);
+      expect(invSent.res.getBody().relationshipStatus).toBe('pending_sent');
+
+      const invRec = mockReqRes('GET', '/api/invite/boblim', null, aliceAuth);
+      await handleApiRequest(invRec.req, invRec.res);
+      expect(invRec.res.getBody().relationshipStatus).toBe('pending_received');
+
+      // 5. Alice accepts Bob's request -> 200 & both see friends
+      const acc = mockReqRes('POST', `/api/friends/requests/${bob.user.id}/accept`, {}, aliceAuth);
+      await handleApiRequest(acc.req, acc.res);
+      expect(acc.res.getStatus()).toBe(200);
+      expect(acc.res.getBody().relationshipStatus).toBe('friends');
+
+      const relsA = mockReqRes('GET', '/api/friends/relationships', null, aliceAuth);
+      await handleApiRequest(relsA.req, relsA.res);
+      expect(relsA.res.getBody().friends.map((f) => f.id)).toContain(bob.user.id);
+    });
+
+    it('optimisticFriendAction prevents duplicate in-flight taps and rolls back cleanly on API failure', async () => {
+      repo.resetToSeed();
+      const targetId = 'paolo';
+      const beforeCount = (repo.getState().outgoingRequests || []).length;
+
+      let resolveFirst;
+      const slowApi = () => new Promise((resolve) => { resolveFirst = resolve; });
+
+      // Start first request -> optimistically adds to outgoingRequests
+      const p1 = repo.optimisticFriendAction({
+        action: 'send',
+        personId: targetId,
+        name: 'Paolo',
+        username: 'paolo',
+        apiCall: slowApi
+      });
+      expect(repo.isFriendActionInFlight(targetId)).toBe(true);
+      expect(repo.getState().outgoingRequests.some((r) => r.id === targetId)).toBe(true);
+
+      // Rapid duplicate tap while in-flight is blocked
+      const dupRes = await repo.optimisticFriendAction({
+        action: 'send',
+        personId: targetId,
+        name: 'Paolo',
+        username: 'paolo',
+        apiCall: slowApi
+      });
+      expect(dupRes.ok).toBe(false);
+      expect(dupRes.duplicate).toBe(true);
+
+      // Fail first API call -> automatic rollback restores original outgoingRequests
+      resolveFirst({ ok: false, error: 'Server rejected request' });
+      const res1 = await p1;
+      expect(res1.ok).toBe(false);
+      expect(res1.rolledBack).toBe(true);
+      expect(repo.isFriendActionInFlight(targetId)).toBe(false);
+      expect((repo.getState().outgoingRequests || []).length).toBe(beforeCount);
+    });
+  });
 });

@@ -802,4 +802,44 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     const inviteRes = await page.goto(`/invite/${uname}`);
     expect(inviteRes.status()).toBe(200);
   });
+
+  test('15. /invite/:username preserves link context across sign-in and sends unified friend request', async ({ page, request }) => {
+    const suffix = Date.now().toString(36);
+    const ownerUser = `invowner_${suffix}`;
+    const guestUser = `invguest_${suffix}`;
+
+    const r1 = await request.post('/api/auth/register', {
+      data: { firstName: 'Clara', lastName: 'Diaz', username: ownerUser, password: 'Password123!' }
+    });
+    expect(r1.status()).toBe(201);
+
+    const r2 = await request.post('/api/auth/register', {
+      data: { firstName: 'Diego', lastName: 'Cruz', username: guestUser, password: 'Password123!' }
+    });
+    expect(r2.status()).toBe(201);
+
+    // 1. Open /invite/:ownerUser while signed out -> shows Clara's profile & Sign in to add Clara
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/invite/${ownerUser}`);
+    await expect(page.locator('[data-screen-id="38"]')).toBeVisible();
+    await expect(page.locator('#phoneFrame')).toContainText("Clara's day");
+    const signInBtn = page.locator('[data-action="sign-in-from-share-link"]');
+    await expect(signInBtn).toBeVisible();
+
+    // 2. Click Sign in -> signs in as Diego -> automatically returns to Clara's invite card on Screen 38
+    await signInBtn.click();
+    await expect(page.locator('[data-screen-id="27"]')).toBeVisible();
+    await page.locator('[data-field="auth-username"]').fill(guestUser);
+    await page.locator('[data-field="auth-password"]').fill('Password123!');
+    await page.locator('[data-action="submit-auth-form"]').click();
+
+    await expect(page.locator('[data-screen-id="38"]')).toBeVisible();
+    await expect(page.locator('#phoneFrame')).toContainText("Clara's day");
+
+    // 3. Send friend request directly from the invite link view -> updates optimistically & persists on backend
+    const sendBtn = page.locator('[data-action="send-friend-request-from-share"]');
+    await expect(sendBtn).toBeVisible();
+    await sendBtn.click();
+    await expect(page.locator('[data-bind="share-friend-status"]')).toContainText('Friend request sent');
+  });
 });

@@ -536,6 +536,159 @@ export function createPostgresAdapter({
       return { deleted: (res.rowCount || res.rows?.length || 0) > 0 };
     },
 
+    async getRelationshipStatus(viewerId, targetId) {
+      await ensureReady();
+      const v = String(viewerId || '').trim().toLowerCase();
+      const t = String(targetId || '').trim().toLowerCase();
+      if (!v || !t) return 'none';
+      if (v === t) return 'self';
+      const { rows } = await pool.query(
+        `SELECT from_user_id, to_user_id, status
+           FROM friend_relationships
+          WHERE (from_user_id = $1 AND to_user_id = $2)
+             OR (from_user_id = $2 AND to_user_id = $1)`,
+        [v, t]
+      );
+      if (!rows || rows.length === 0) return 'none';
+      if (rows.some((r) => r.status === 'blocked')) return 'blocked';
+      if (rows.some((r) => r.status === 'accepted')) return 'friends';
+      const sent = rows.find((r) => r.from_user_id === v && r.status === 'pending');
+      if (sent) return 'pending_sent';
+      const received = rows.find((r) => r.to_user_id === v && r.status === 'pending');
+      if (received) return 'pending_received';
+      return 'none';
+    },
+
+    async sendFriendRequest(fromUserId, toUserId) {
+      await ensureReady();
+      const fromId = String(fromUserId || '').trim().toLowerCase();
+      const toId = String(toUserId || '').trim().toLowerCase();
+      if (!fromId || !toId) {
+        return { ok: false, statusCode: 400, code: 'INVALID_TARGET', error: 'Target user is required' };
+      }
+      if (fromId === toId) {
+        return { ok: false, statusCode: 400, code: 'SELF_REQUEST', error: 'You cannot send a friend request to yourself' };
+      }
+      const [sender, target] = await Promise.all([this.getUserById(fromId), this.getUserById(toId)]);
+      if (!sender || !target) {
+        return { ok: false, statusCode: 404, code: 'USER_NOT_FOUND', error: 'Target user not found' };
+      }
+      const existing = await this.getRelationshipStatus(fromId, toId);
+      if (existing === 'blocked') {
+        return { ok: false, statusCode: 403, code: 'USER_BLOCKED', error: 'Cannot send friend request to this user' };
+      }
+      if (existing === 'friends') {
+        return { ok: false, statusCode: 409, code: 'ALREADY_FRIENDS', error: 'You are already friends' };
+      }
+      if (existing === 'pending_sent') {
+        return { ok: false, statusCode: 409, code: 'DUPLICATE_REQUEST', error: 'Friend request already sent' };
+      }
+      if (existing === 'pending_received') {
+        return { ok: false, statusCode: 409, code: 'INCOMING_EXISTS', error: 'This user already sent you a friend request' };
+      }
+
+      const nowMs = Date.now();
+      const relId = `${fromId}__${toId}`;
+      await pool.query(
+        `INSERT INTO friend_relationships (id, from_user_id, to_user_id, status, created_at, updated_at)
+         VALUES ($1, $2, $3, 'pending', $4, $4)
+         ON CONFLICT (id) DO UPDATE SET status = 'pending', updated_at = $4`,
+        [relId, fromId, toId, nowMs]
+      );
+      const notifId = `notif_req_${fromId}_${toId}_${nowMs}`;
+      const senderName = sender.name || sender.firstName || sender.username;
+      await pool.query(
+        `INSERT INTO notifications (id, user_id, actor_id, kind, title, detail, unread, created_at)
+         VALUES ($1, $2, $3, 'friend_request', $4, $5, TRUE, $6)`,
+        [notifId, toId, fromId, `${senderName} sent you a friend request`, `@${sender.username}`, nowMs]
+      );
+      return {
+        ok: true,
+        relationship: { id: relId, fromUserId: fromId, toUserId: toId, status: 'pending', createdAt: nowMs },
+        notification: { id: notifId, userId: toId, actorId: fromId, kind: 'friend_request', createdAt: nowMs }
+      };
+    },
+
+    async respondFriendRequest(actorUserId, requesterUserId, action) {
+      await ensureReady();
+      const actorId = String(actorUserId || '').trim().toLowerCase();
+      const reqId = String(requesterUserId || '').trim().toLowerCase();
+      const relId = `${reqId}__${actorId}`;
+      const { rows } = await pool.query(
+        'SELECT id, status FROM friend_relationships WHERE id = $1 LIMIT 1',
+        [relId]
+      );
+      if (!rows || rows.length === 0 || rows[0].status !== 'pending') {
+        return { ok: false, statusCode: 404, code: 'REQUEST_NOT_FOUND', error: 'Pending friend request not found' };
+      }
+      const nowMs = Date.now();
+      const nextStatus = action === 'accept' ? 'accepted' : 'declined';
+      await pool.query(
+        'UPDATE friend_relationships SET status = $1, updated_at = $2 WHERE id = $3',
+        [nextStatus, nowMs, relId]
+      );
+      if (action === 'accept') {
+        const actor = await this.getUserById(actorId);
+        const actorName = actor?.name || actor?.firstName || actorId;
+        const notifId = `notif_acc_${actorId}_${reqId}_${nowMs}`;
+        await pool.query(
+          `INSERT INTO notifications (id, user_id, actor_id, kind, title, detail, unread, created_at)
+           VALUES ($1, $2, $3, 'request_accepted', $4, 'Now in your Friends', TRUE, $5)`,
+          [notifId, reqId, actorId, `${actorName} accepted your friend request`, nowMs]
+        );
+      }
+      return { ok: true, status: nextStatus, requesterId: reqId, actorId };
+    },
+
+    async listRelationships(userId) {
+      await ensureReady();
+      const uid = String(userId || '').trim().toLowerCase();
+      const [relRes, notifRes] = await Promise.all([
+        pool.query(
+          'SELECT id, from_user_id, to_user_id, status, created_at, updated_at FROM friend_relationships WHERE from_user_id = $1 OR to_user_id = $1 ORDER BY updated_at DESC',
+          [uid]
+        ),
+        pool.query(
+          'SELECT id, user_id, actor_id, kind, title, detail, unread, created_at FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50',
+          [uid]
+        )
+      ]);
+      const friends = [];
+      const incomingRequests = [];
+      const outgoingRequests = [];
+      for (const r of relRes.rows || []) {
+        const otherId = r.from_user_id === uid ? r.to_user_id : r.from_user_id;
+        const other = await this.getUserById(otherId);
+        if (!other) continue;
+        const summary = {
+          id: other.id,
+          username: other.username,
+          firstName: other.firstName,
+          lastName: other.lastName || '',
+          name: other.name,
+          avatarClass: other.avatarClass
+        };
+        if (r.status === 'accepted') friends.push(summary);
+        else if (r.status === 'pending' && r.to_user_id === uid) incomingRequests.push(summary);
+        else if (r.status === 'pending' && r.from_user_id === uid) outgoingRequests.push(summary);
+      }
+      return {
+        friends,
+        incomingRequests,
+        outgoingRequests,
+        notifications: (notifRes.rows || []).map((n) => ({
+          id: n.id,
+          userId: n.user_id,
+          actorId: n.actor_id,
+          kind: n.kind,
+          title: n.title,
+          detail: n.detail,
+          unread: Boolean(n.unread),
+          createdAt: Number(n.created_at)
+        }))
+      };
+    },
+
     async close() {
       if (!providedPool && typeof pool.end === 'function') {
         await pool.end();
@@ -866,6 +1019,146 @@ export function createLocalFileAdapter({ dbFile = resolveDefaultDbFile(), autoSe
       delete db.sessions[cleanToken];
       saveDatabase(db);
       return { deleted: true };
+    },
+
+    async getRelationshipStatus(viewerId, targetId) {
+      const db = getDatabase();
+      const v = String(viewerId || '').trim().toLowerCase();
+      const t = String(targetId || '').trim().toLowerCase();
+      if (!v || !t) return 'none';
+      if (v === t) return 'self';
+      const rels = Object.values(db.friendRelationships || {}).filter(
+        (r) =>
+          (r.fromUserId === v && r.toUserId === t) ||
+          (r.fromUserId === t && r.toUserId === v)
+      );
+      if (rels.length === 0) return 'none';
+      if (rels.some((r) => r.status === 'blocked')) return 'blocked';
+      if (rels.some((r) => r.status === 'accepted')) return 'friends';
+      if (rels.some((r) => r.fromUserId === v && r.status === 'pending')) return 'pending_sent';
+      if (rels.some((r) => r.toUserId === v && r.status === 'pending')) return 'pending_received';
+      return 'none';
+    },
+
+    async sendFriendRequest(fromUserId, toUserId) {
+      const db = getDatabase();
+      const fromId = String(fromUserId || '').trim().toLowerCase();
+      const toId = String(toUserId || '').trim().toLowerCase();
+      if (!fromId || !toId) {
+        return { ok: false, statusCode: 400, code: 'INVALID_TARGET', error: 'Target user is required' };
+      }
+      if (fromId === toId) {
+        return { ok: false, statusCode: 400, code: 'SELF_REQUEST', error: 'You cannot send a friend request to yourself' };
+      }
+      const sender = db.users?.[fromId];
+      const target = db.users?.[toId];
+      if (!sender || !target) {
+        return { ok: false, statusCode: 404, code: 'USER_NOT_FOUND', error: 'Target user not found' };
+      }
+      const existing = await this.getRelationshipStatus(fromId, toId);
+      if (existing === 'blocked') {
+        return { ok: false, statusCode: 403, code: 'USER_BLOCKED', error: 'Cannot send friend request to this user' };
+      }
+      if (existing === 'friends') {
+        return { ok: false, statusCode: 409, code: 'ALREADY_FRIENDS', error: 'You are already friends' };
+      }
+      if (existing === 'pending_sent') {
+        return { ok: false, statusCode: 409, code: 'DUPLICATE_REQUEST', error: 'Friend request already sent' };
+      }
+      if (existing === 'pending_received') {
+        return { ok: false, statusCode: 409, code: 'INCOMING_EXISTS', error: 'This user already sent you a friend request' };
+      }
+
+      if (!db.friendRelationships) db.friendRelationships = {};
+      if (!db.notifications) db.notifications = [];
+      const nowMs = Date.now();
+      const relId = `${fromId}__${toId}`;
+      const relationship = {
+        id: relId,
+        fromUserId: fromId,
+        toUserId: toId,
+        status: 'pending',
+        createdAt: nowMs,
+        updatedAt: nowMs
+      };
+      db.friendRelationships[relId] = relationship;
+      const senderName = sender.name || sender.firstName || sender.username;
+      const notification = {
+        id: `notif_req_${fromId}_${toId}_${nowMs}`,
+        userId: toId,
+        actorId: fromId,
+        kind: 'friend_request',
+        title: `${senderName} sent you a friend request`,
+        detail: `@${sender.username}`,
+        unread: true,
+        createdAt: nowMs
+      };
+      db.notifications.unshift(notification);
+      saveDatabase(db);
+      return { ok: true, relationship, notification };
+    },
+
+    async respondFriendRequest(actorUserId, requesterUserId, action) {
+      const db = getDatabase();
+      const actorId = String(actorUserId || '').trim().toLowerCase();
+      const reqId = String(requesterUserId || '').trim().toLowerCase();
+      const relId = `${reqId}__${actorId}`;
+      const rel = db.friendRelationships?.[relId];
+      if (!rel || rel.status !== 'pending') {
+        return { ok: false, statusCode: 404, code: 'REQUEST_NOT_FOUND', error: 'Pending friend request not found' };
+      }
+      const nowMs = Date.now();
+      const nextStatus = action === 'accept' ? 'accepted' : 'declined';
+      rel.status = nextStatus;
+      rel.updatedAt = nowMs;
+      if (action === 'accept') {
+        if (!db.notifications) db.notifications = [];
+        const actor = db.users?.[actorId];
+        const actorName = actor?.name || actor?.firstName || actorId;
+        db.notifications.unshift({
+          id: `notif_acc_${actorId}_${reqId}_${nowMs}`,
+          userId: reqId,
+          actorId,
+          kind: 'request_accepted',
+          title: `${actorName} accepted your friend request`,
+          detail: 'Now in your Friends',
+          unread: true,
+          createdAt: nowMs
+        });
+      }
+      saveDatabase(db);
+      return { ok: true, status: nextStatus, requesterId: reqId, actorId };
+    },
+
+    async listRelationships(userId) {
+      const db = getDatabase();
+      const uid = String(userId || '').trim().toLowerCase();
+      const rels = Object.values(db.friendRelationships || {}).filter(
+        (r) => r.fromUserId === uid || r.toUserId === uid
+      );
+      const friends = [];
+      const incomingRequests = [];
+      const outgoingRequests = [];
+      for (const r of rels) {
+        const otherId = r.fromUserId === uid ? r.toUserId : r.fromUserId;
+        const other = db.users?.[otherId];
+        if (!other) continue;
+        const summary = {
+          id: other.id,
+          username: other.username,
+          firstName: other.firstName,
+          lastName: other.lastName || '',
+          name: other.name,
+          avatarClass: other.avatarClass
+        };
+        if (r.status === 'accepted') friends.push(summary);
+        else if (r.status === 'pending' && r.toUserId === uid) incomingRequests.push(summary);
+        else if (r.status === 'pending' && r.fromUserId === uid) outgoingRequests.push(summary);
+      }
+      const notifications = (db.notifications || [])
+        .filter((n) => n.userId === uid)
+        .slice(0, 50);
+      return { friends, incomingRequests, outgoingRequests, notifications };
     },
 
     async close() {}
