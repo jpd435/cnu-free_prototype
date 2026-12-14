@@ -156,12 +156,12 @@ export function renderWelcomeScreen(state) {
  */
 export function renderAuthScreen(state) {
   const mode = state.ui.authMode || 'signin';
-  const form = state.ui.authForm || {
-    firstName: 'Francis',
-    lastName: '',
-    username: 'francis',
-    password: 'password123'
-  };
+  const isProd = state.dataMode === 'production';
+  const form =
+    state.ui.authForm ||
+    (isProd
+      ? { firstName: '', lastName: '', username: '', password: '' }
+      : { firstName: 'Francis', lastName: '', username: 'francis', password: 'password123' });
   const errors = state.ui.authErrors || {};
   const forgotExpanded = Boolean(state.ui.forgotPasswordExpanded);
   const googleLoading = Boolean(state?.ui?.googleAuthLoading);
@@ -270,7 +270,7 @@ export function renderAuthScreen(state) {
                       id="forgot-email"
                       type="email"
                       class="field-input"
-                      value="${escapeHtml(state.ui.forgotPasswordEmail || 'francis@cnu.edu.ph')}"
+                      value="${escapeHtml(state.ui.forgotPasswordEmail || (isProd ? '' : 'francis@cnu.edu.ph'))}"
                       placeholder="you@university.edu"
                       data-field="forgot-email"
                     />

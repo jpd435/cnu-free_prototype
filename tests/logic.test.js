@@ -33,7 +33,7 @@ import { validateClassEntry, validateUsername, validateAuthForm, validateGroupNa
 import { repo, selectFriendsAvailability, generateSecureToken, STORAGE_KEY } from '../src/store.js';
 import { storageBridge } from '../src/native.js';
 import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase } from '../server.js';
-import { createDatabaseClient, normalizePostgresConnectionConfig } from '../db/client.js';
+import { createDatabaseClient, createLocalFileAdapter, normalizePostgresConnectionConfig } from '../db/client.js';
 import { buildSeedRecords, seedDatabaseIfEmpty, hashPassword, hashLegacySha256, verifyPassword } from '../db/init.js';
 import vercelApiHandler from '../api/[...route].js';
 import { isPublicShareRoute, reconcileLaunchRoute } from '../src/main.js';
@@ -468,6 +468,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
           if (chunk) responseData += chunk;
         },
         getStatus: () => statusCode,
+        getHeaders: () => headersSent,
         getBody: () => {
           try {
             return JSON.parse(responseData);
@@ -525,7 +526,8 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       // Schedule isolation: john doe initially has zero entries
       const { req: schedReq, res: schedRes } = createMockReqRes({
         method: 'GET',
-        url: '/api/schedules/johndoe'
+        url: '/api/schedules/johndoe',
+        headers: johnHeaders
       });
       await handleApiRequest(schedReq, schedRes);
       expect(schedRes.getStatus()).toBe(200);
@@ -551,7 +553,8 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       // Verify updated schedule persists
       const { req: checkReq, res: checkRes } = createMockReqRes({
         method: 'GET',
-        url: '/api/schedules/johndoe'
+        url: '/api/schedules/johndoe',
+        headers: johnHeaders
       });
       await handleApiRequest(checkReq, checkRes);
       expect(checkRes.getBody().entries).toHaveLength(1);
@@ -1212,6 +1215,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
 
     it('Part 1 (Gemini Vision OCR) — validates MIME/size/API key, normalizes classes, maps needsReview, and handles 422', async () => {
       resetDatabase();
+      const ocrHeaders = { Authorization: `Bearer ${await loginForToken('francis', 'password123')}` };
       const sampleBase64 = Buffer.from('fake-png-bytes').toString('base64');
       const prevKey = process.env.GEMINI_API_KEY;
       const prevModel = process.env.GEMINI_MODEL;
@@ -1222,6 +1226,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         const { req: badMimeReq, res: badMimeRes } = createMockReqRes({
           method: 'POST',
           url: '/api/ocr/import',
+          headers: ocrHeaders,
           body: { imageBase64: sampleBase64, mimeType: 'image/gif' }
         });
         await handleApiRequest(badMimeReq, badMimeRes);
@@ -1232,6 +1237,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         const { req: bigReq, res: bigRes } = createMockReqRes({
           method: 'POST',
           url: '/api/ocr/import',
+          headers: ocrHeaders,
           body: { imageBase64: over10MbBase64, mimeType: 'image/png' }
         });
         await handleApiRequest(bigReq, bigRes);
@@ -1242,6 +1248,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         const { req: noKeyReq, res: noKeyRes } = createMockReqRes({
           method: 'POST',
           url: '/api/ocr/import',
+          headers: ocrHeaders,
           body: { imageBase64: sampleBase64, mimeType: 'image/png' }
         });
         await handleApiRequest(noKeyReq, noKeyRes);
@@ -1315,6 +1322,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         const { req: okReq, res: okRes } = createMockReqRes({
           method: 'POST',
           url: '/api/ocr/import',
+          headers: ocrHeaders,
           body: { imageBase64: sampleBase64, mimeType: 'image/png' }
         });
         await handleApiRequest(okReq, okRes);
@@ -1347,6 +1355,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         const { req: emptyReq, res: emptyRes } = createMockReqRes({
           method: 'POST',
           url: '/api/ocr/import',
+          headers: ocrHeaders,
           body: { imageBase64: sampleBase64, mimeType: 'image/jpeg' }
         });
         await handleApiRequest(emptyReq, emptyRes);
@@ -1755,7 +1764,8 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
 
       const { req: getSchReq, res: getSchRes } = createMockReqRes({
         method: 'GET',
-        url: '/api/schedules/francis'
+        url: '/api/schedules/francis',
+        headers: francisHeaders
       });
       await handleRequest(getSchReq, getSchRes);
       expect(getSchRes.getStatus()).toBe(200);
@@ -2232,17 +2242,21 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
 
       // 2. api/[...route].js normalizes multi-segment ?route=schedules/francis and req.query.route fallback
       resetDatabase();
+      const multiToken = await loginForToken('francis', 'password123');
       const { req: multiReq, res: multiRes } = createMockReqRes({
         method: 'GET',
-        url: '/api/[...route]?route=schedules/francis'
+        url: '/api/[...route]?route=schedules/francis',
+        headers: { Authorization: `Bearer ${multiToken}` }
       });
       await vercelApiHandler(multiReq, multiRes);
       expect(multiRes.getStatus()).toBe(200);
       expect(multiRes.getBody().entries).toHaveLength(17);
 
+      const gianToken = await loginForToken('gian', 'password123');
       const { req: queryReq, res: queryRes } = createMockReqRes({
         method: 'GET',
-        url: '/api/[...route]'
+        url: '/api/[...route]',
+        headers: { Cookie: `cnu_free_session=${gianToken}` }
       });
       queryReq.query = { route: ['schedules', 'gian'] };
       await vercelApiHandler(queryReq, queryRes);
@@ -2290,6 +2304,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
     it('PDF Timetable OCR Support — accepts application/pdf on /api/ocr/import, rejects unsupported MIMEs, enforces 3 MB PDF cap, and renders inline-SVG PDF badge', async () => {
       resetDatabase();
       repo.resetToSeed();
+      const ocrHeaders = { Authorization: `Bearer ${await loginForToken('francis', 'password123')}` };
       const samplePdfBase64 = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF').toString('base64');
       const prevKey = process.env.GEMINI_API_KEY;
       const prevModel = process.env.GEMINI_MODEL;
@@ -2301,6 +2316,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
           const { req, res } = createMockReqRes({
             method: 'POST',
             url: '/api/ocr/import',
+          headers: ocrHeaders,
             body: { imageBase64: samplePdfBase64, mimeType: badMime }
           });
           await handleApiRequest(req, res);
@@ -2355,6 +2371,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         const { req: pdfReq, res: pdfRes } = createMockReqRes({
           method: 'POST',
           url: '/api/ocr/import',
+          headers: ocrHeaders,
           body: { imageBase64: samplePdfBase64, mimeType: 'application/pdf' }
         });
         await handleApiRequest(pdfReq, pdfRes);
@@ -2465,6 +2482,188 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(htmlNow).toContain('Add your timetable');
       expect(htmlNow).not.toContain('Kalbo');
       expect(htmlNow).not.toContain('Franzen');
+    });
+
+    it('Public Share-Readiness — empty clean slate, HttpOnly cookie sessions, Google hardening, per-user isolation, sanitized errors', async () => {
+      // 1. Empty Postgres boot creates the schema only (zero demo inserts)
+      const pgQueries = [];
+      const emptyPool = {
+        async connect() {
+          return {
+            async query(sql) {
+              pgQueries.push(String(sql));
+              return { rows: [{ count: 0 }], rowCount: 0 };
+            },
+            release() {}
+          };
+        },
+        async query(sql) {
+          pgQueries.push(String(sql));
+          return { rows: [{ count: 0 }], rowCount: 0 };
+        }
+      };
+      const pgClient = createDatabaseClient({ pool: emptyPool });
+      const bootRes = await pgClient.ensureReady();
+      expect(bootRes.seeded).toBe(false);
+      expect(pgQueries.some((q) => q.includes('CREATE TABLE IF NOT EXISTS users'))).toBe(true);
+      expect(pgQueries.some((q) => /INSERT INTO (users|schedule_entries)/.test(q))).toBe(false);
+
+      const tmpDb = path.join(
+        process.env.TMPDIR || '/tmp',
+        `cnu-free-clean-${Date.now()}-${Math.random().toString(36).slice(2)}.json`
+      );
+      try {
+        const cleanLocal = createLocalFileAdapter({ dbFile: tmpDb, autoSeed: false });
+        expect(Object.keys(cleanLocal.initDatabase().users)).toHaveLength(0);
+      } finally {
+        try {
+          fs.unlinkSync(tmpDb);
+        } catch (_e) {}
+      }
+
+      // 2. Register sets an HttpOnly SameSite=Lax cookie (Secure on HTTPS); cookie alone authenticates
+      resetDatabase();
+      const { req: regReq, res: regRes } = createMockReqRes({
+        method: 'POST',
+        url: '/api/auth/register',
+        headers: { 'x-forwarded-proto': 'https' },
+        body: { username: 'ownera', password: 'ownerapass123', firstName: 'Owner', lastName: 'A' }
+      });
+      await handleApiRequest(regReq, regRes);
+      expect(regRes.getStatus()).toBe(201);
+      const setCookie = regRes.getHeaders()['Set-Cookie'];
+      expect(setCookie).toContain('cnu_free_session=');
+      expect(setCookie).toContain('HttpOnly');
+      expect(setCookie).toContain('SameSite=Lax');
+      expect(setCookie).toContain('; Secure');
+      const aToken = regRes.getBody().token;
+      const cookieHdr = { Cookie: `cnu_free_session=${aToken}` };
+
+      const { req: meReq, res: meRes } = createMockReqRes({ method: 'GET', url: '/api/auth/me', headers: cookieHdr });
+      await handleApiRequest(meReq, meRes);
+      expect(meRes.getStatus()).toBe(200);
+      expect(meRes.getBody().user.username).toBe('ownera');
+      expect(meRes.getBody().entries).toEqual([]);
+
+      const { req: putReq, res: putRes } = createMockReqRes({
+        method: 'PUT',
+        url: '/api/schedules/ownera',
+        headers: cookieHdr,
+        body: { entries: [{ id: 'oa-1', title: 'CS 201', day: 0, days: [0], start: 480, end: 570 }] }
+      });
+      await handleApiRequest(putReq, putRes);
+      expect(putRes.getStatus()).toBe(200);
+
+      // 3. Unauthenticated -> 401 on every protected route
+      const protectedCalls = [
+        ['GET', '/api/auth/me'],
+        ['GET', '/api/users/ownera'],
+        ['DELETE', '/api/users/ownera'],
+        ['GET', '/api/schedules/ownera'],
+        ['PUT', '/api/schedules/ownera'],
+        ['POST', '/api/share-links'],
+        ['DELETE', '/api/share-links/abcdef0123456789'],
+        ['POST', '/api/ocr/import']
+      ];
+      for (const [method, url] of protectedCalls) {
+        const { req, res } = createMockReqRes({ method, url, body: method === 'GET' || method === 'DELETE' ? null : {} });
+        await handleApiRequest(req, res);
+        expect(res.getStatus(), `${method} ${url}`).toBe(401);
+        expect(res.getBody().ok).toBe(false);
+      }
+
+      // 4. Cross-user -> 403 (francis session vs ownera resources and vice versa)
+      const francisToken = await loginForToken('francis', 'password123');
+      const fHdr = { Authorization: `Bearer ${francisToken}` };
+      for (const [method, url, body] of [
+        ['GET', '/api/users/ownera', null],
+        ['DELETE', '/api/users/ownera', null],
+        ['GET', '/api/schedules/ownera', null],
+        ['PUT', '/api/schedules/ownera', { entries: [] }],
+        ['POST', '/api/share-links', { ownerId: 'ownera' }]
+      ]) {
+        const { req, res } = createMockReqRes({ method, url, headers: fHdr, body });
+        await handleApiRequest(req, res);
+        expect(res.getStatus(), `${method} ${url}`).toBe(403);
+      }
+      {
+        const { req, res } = createMockReqRes({ method: 'GET', url: '/api/schedules/francis', headers: cookieHdr });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(403);
+      }
+
+      // 5. Logout revokes session and clears cookie
+      const { req: outReq, res: outRes } = createMockReqRes({
+        method: 'POST',
+        url: '/api/auth/logout',
+        headers: cookieHdr,
+        body: {}
+      });
+      await handleApiRequest(outReq, outRes);
+      expect(outRes.getStatus()).toBe(200);
+      expect(outRes.getHeaders()['Set-Cookie']).toContain('Max-Age=0');
+      const { req: me2Req, res: me2Res } = createMockReqRes({ method: 'GET', url: '/api/auth/me', headers: cookieHdr });
+      await handleApiRequest(me2Req, me2Res);
+      expect(me2Res.getStatus()).toBe(401);
+
+      // 6. Google ID token hardening (issuer + expiry) and clean login cookie
+      const prevClient = process.env.GOOGLE_CLIENT_ID;
+      const origFetch = globalThis.fetch;
+      process.env.GOOGLE_CLIENT_ID = 'test-client.apps.googleusercontent.com';
+      const tokenInfo = (extra) => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          aud: 'test-client.apps.googleusercontent.com',
+          iss: 'https://accounts.google.com',
+          exp: String(Math.floor(Date.now() / 1000) + 3600),
+          email_verified: 'true',
+          sub: 'sub-123',
+          email: 'newgoogle@example.com',
+          given_name: 'New',
+          family_name: 'Google',
+          ...extra
+        })
+      });
+      try {
+        for (const bad of [{ iss: 'https://evil.example.com' }, { exp: String(Math.floor(Date.now() / 1000) - 60) }]) {
+          globalThis.fetch = async () => tokenInfo(bad);
+          const { req, res } = createMockReqRes({ method: 'POST', url: '/api/auth/google', body: { idToken: 'x' } });
+          await handleApiRequest(req, res);
+          expect(res.getStatus()).toBe(401);
+        }
+        globalThis.fetch = async () => tokenInfo({});
+        const { req, res } = createMockReqRes({ method: 'POST', url: '/api/auth/google', body: { idToken: 'x' } });
+        await handleApiRequest(req, res);
+        expect(res.getStatus()).toBe(200);
+        expect(res.getBody().isNewUser).toBe(true);
+        expect(res.getBody().entries).toEqual([]);
+        expect(res.getHeaders()['Set-Cookie']).toContain('HttpOnly');
+      } finally {
+        globalThis.fetch = origFetch;
+        if (prevClient === undefined) delete process.env.GOOGLE_CLIENT_ID;
+        else process.env.GOOGLE_CLIENT_ID = prevClient;
+      }
+
+      // 7. Sanitized errors: malformed JSON -> 400, unexpected failure -> generic 500
+      {
+        const { req, res } = createMockReqRes({ method: 'POST', url: '/api/auth/login', body: '{not json' });
+        await handleRequest(req, res);
+        expect(res.getStatus()).toBe(400);
+        expect(res.getBody()).toEqual({ ok: false, error: 'Invalid JSON request body' });
+      }
+      {
+        const { req, res } = createMockReqRes({ method: 'GET', url: '/api/auth/me', headers: fHdr });
+        req.headers = new Proxy(req.headers, {
+          get(t, k) {
+            if (k === 'authorization') throw new Error('secret DATABASE_URL=postgres://u:p@h/db');
+            return t[k];
+          }
+        });
+        await handleRequest(req, res);
+        expect(res.getStatus()).toBe(500);
+        expect(res.getBody()).toEqual({ ok: false, error: 'Internal server error' });
+      }
     });
   });
 });

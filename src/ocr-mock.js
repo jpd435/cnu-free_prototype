@@ -149,7 +149,8 @@ export async function scanTimetableImage({
   forceFailure = false,
   signal = null,
   image = null,
-  endpoint = '/api/ocr/import'
+  endpoint = '/api/ocr/import',
+  apiToken = null
 } = {}) {
   cancelPendingOcr();
 
@@ -229,7 +230,11 @@ export async function scanTimetableImage({
 
     const response = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiToken ? { Authorization: `Bearer ${apiToken}` } : {})
+      },
       body: JSON.stringify({
         imageBase64,
         mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType

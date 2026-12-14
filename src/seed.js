@@ -770,8 +770,22 @@ export function createProductionCleanState() {
         email: '',
         password: ''
       },
-      forgotPasswordEmail: ''
-    }
+      forgotPasswordEmail: '',
+      classForm: {
+        activity: '',
+        room: '',
+        days: [0],
+        starts: '09:00',
+        ends: '10:00',
+        repeat: 'weekly',
+        notes: ''
+      },
+      groupFormName: '',
+      groupFormMembers: {},
+      renameGroupFormName: '',
+      editProfileForm: { firstName: '', lastName: '', username: '' }
+    },
+    ownerScheduleRev: { francis: 1 }
   };
 }
 
@@ -781,6 +795,34 @@ export function migrateState(stored) {
   }
   if (stored.schemaVersion !== SCHEMA_VERSION) {
     return createSeedState();
+  }
+  if (stored.dataMode === 'production') {
+    const prod = createProductionCleanState();
+    return {
+      ...prod,
+      ...stored,
+      friends: Array.isArray(stored.friends) ? stored.friends : [],
+      groups: Array.isArray(stored.groups) ? stored.groups : [],
+      incomingRequests: Array.isArray(stored.incomingRequests) ? stored.incomingRequests : [],
+      outgoingRequests: Array.isArray(stored.outgoingRequests) ? stored.outgoingRequests : [],
+      directoryPeople: Array.isArray(stored.directoryPeople) ? stored.directoryPeople : [],
+      directory: Array.isArray(stored.directory) ? stored.directory : [],
+      notifications: Array.isArray(stored.notifications) ? stored.notifications : [],
+      shareLinks: Array.isArray(stored.shareLinks) ? stored.shareLinks : [],
+      session: { ...prod.session, ...(stored.session || {}) },
+      user: {
+        ...prod.user,
+        ...(stored.user || {}),
+        entries: Array.isArray(stored.user?.entries) ? stored.user.entries : []
+      },
+      ui: {
+        ...prod.ui,
+        ...(stored.ui || {}),
+        authForm: { ...prod.ui.authForm, ...(stored.ui?.authForm || {}), password: '' }
+      },
+      dataMode: 'production',
+      schemaVersion: SCHEMA_VERSION
+    };
   }
   const seed = createSeedState();
   const isSeedUser = !stored.user?.id || stored.user.id === seed.user.id;

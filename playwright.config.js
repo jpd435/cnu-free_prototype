@@ -19,9 +19,10 @@ export default defineConfig({
     ...(hasBundledChromium ? {} : { channel: 'chrome' })
   },
   webServer: {
-    command: 'npm run preview -- --host 127.0.0.1 --port 4173',
-    url: 'http://127.0.0.1:4173',
-    reuseExistingServer: true,
-    timeout: 30000
+    command:
+      'npm run build && rm -f /tmp/cnu-free-e2e-db.json && LOCAL_DB_FILE=/tmp/cnu-free-e2e-db.json SEED_DEMO_ROSTER=false PORT=4173 node server.js',
+    url: 'http://127.0.0.1:4173/api/health',
+    reuseExistingServer: false,
+    timeout: 90000
   }
 });

@@ -102,7 +102,7 @@ export function validateClassEntry(draft, existingEntries = []) {
 /**
  * Validate username (Screen 16 Edit Profile)
  */
-export function validateUsername(rawUsername, currentUserUsername = 'francis') {
+export function validateUsername(rawUsername, currentUserUsername = 'francis', options = {}) {
   const currentUsernameStr =
     typeof currentUserUsername === 'object' && currentUserUsername !== null
       ? currentUserUsername.username || 'francis'
@@ -140,7 +140,7 @@ export function validateUsername(rawUsername, currentUserUsername = 'francis') {
     };
   }
 
-  if (lower !== currentUsernameStr.toLowerCase() && TAKEN_USERNAMES.has(lower)) {
+  if (!options?.ignoreStaticTaken && lower !== currentUsernameStr.toLowerCase() && TAKEN_USERNAMES.has(lower)) {
     const suggestion = lower === 'francis' ? 'francis.cnu' : `${lower}.cnu`;
     return {
       valid: false,
@@ -152,7 +152,7 @@ export function validateUsername(rawUsername, currentUserUsername = 'francis') {
   }
 
   // Also flag 'francis' as taken if testing taken-username explicitly via validateUsername('francis_taken') or when currentUserUsername differs
-  if (lower === 'francis' && currentUsernameStr.toLowerCase() !== 'francis') {
+  if (!options?.ignoreStaticTaken && lower === 'francis' && currentUsernameStr.toLowerCase() !== 'francis') {
     return {
       valid: false,
       isValid: false,
@@ -171,11 +171,11 @@ export function validateUsername(rawUsername, currentUserUsername = 'francis') {
   };
 }
 
-export function validateProfileForm(form = {}, currentUser = 'francis') {
+export function validateProfileForm(form = {}, currentUser = 'francis', options = {}) {
   const firstName = (form.firstName ?? form.name ?? '').trim();
   const nameError = firstName ? null : 'Display name is required';
   const currentUsername = typeof currentUser === 'object' ? currentUser?.username : currentUser;
-  const usernameRes = validateUsername(form.username, currentUsername);
+  const usernameRes = validateUsername(form.username, currentUsername, options);
   const valid = !nameError && usernameRes.valid;
   return {
     valid,

@@ -384,4 +384,85 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     expect(nowText).not.toContain('Kalbo');
     expect(nowText).not.toContain('Badminton');
   });
+
+  test('7. Public readiness: 401 protection, clean-slate signup, HttpOnly cookie session across reload, logout revocation, and re-login', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+
+    // Unauthenticated API calls are rejected with clean JSON
+    for (const [method, url] of [
+      ['GET', '/api/auth/me'],
+      ['GET', '/api/schedules/someone'],
+      ['PUT', '/api/schedules/someone'],
+      ['GET', '/api/users/someone'],
+      ['POST', '/api/share-links'],
+      ['POST', '/api/ocr/import']
+    ]) {
+      const res = await page.request.fetch(url, { method, data: method === 'GET' ? undefined : {} });
+      expect(res.status(), `${method} ${url}`).toBe(401);
+      const body = await res.json();
+      expect(body.ok).toBe(false);
+      expect(JSON.stringify(body)).not.toContain('at ');
+    }
+
+    // Sign up a brand-new user
+    await page.locator('[data-action="open-auth-create"]').click();
+    await page.locator('[data-field="auth-firstName"]').fill('Sam');
+    await page.locator('[data-field="auth-lastName"]').fill('Cruz');
+    await page.locator('[data-field="auth-username"]').fill('samcruz');
+    await page.locator('[data-field="auth-password"]').fill('SecurePass123!');
+    await page.locator('[data-action="submit-auth-form"]').click();
+    await expect(page.locator('[data-screen-id="1"]')).toBeVisible();
+    const nowText = await page.locator('#phoneFrame').innerText();
+    expect(nowText).not.toContain('Franzen');
+    expect(nowText).not.toContain('Kalbo');
+
+    const cookies = await page.context().cookies();
+    const sess = cookies.find((c) => c.name === 'cnu_free_session');
+    expect(sess).toBeTruthy();
+    expect(sess.httpOnly).toBe(true);
+    expect(sess.sameSite).toBe('Lax');
+
+    // Save a class server-side through the authenticated session
+    const saved = await page.evaluate(async () => {
+      const r = await fetch('/api/schedules/samcruz', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          entries: [{ id: 'sc-1', title: 'CS 201 (Data Structures)', day: 0, days: [0], start: 480, end: 570 }]
+        })
+      });
+      return r.status;
+    });
+    expect(saved).toBe(200);
+
+    // Clear localStorage; HttpOnly cookie restores the session and schedule on reload
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await expect(page.locator('[data-screen-id="1"]')).toBeVisible();
+    const afterReload = await page.evaluate(() => window.CNUFreeRepo.getState().user);
+    expect(afterReload.username).toBe('samcruz');
+    expect(afterReload.entries.length).toBe(1);
+
+    // Logout revokes the server session and clears the cookie
+    await page.evaluate(() => window.CNUFreeRepo.dispatch('SIGN_OUT', {}));
+    await expect
+      .poll(async () => (await page.request.get('/api/auth/me')).status())
+      .toBe(401);
+    await page.reload();
+    await expect(page.locator('[data-screen-id="26"]')).toBeVisible();
+
+    // Sign back in from a clean browser state
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await page.locator('[data-action="open-auth-signin"]').click();
+    await page.locator('[data-field="auth-username"]').fill('samcruz');
+    await page.locator('[data-field="auth-password"]').fill('SecurePass123!');
+    await page.locator('[data-action="submit-auth-form"]').click();
+    await expect(page.locator('[data-screen-id="1"]')).toBeVisible();
+    const restored = await page.evaluate(() => window.CNUFreeRepo.getState().user);
+    expect(restored.username).toBe('samcruz');
+    expect(restored.entries.length).toBe(1);
+  });
 });

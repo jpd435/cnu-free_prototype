@@ -174,6 +174,34 @@ export async function signInWithGoogle({ clientId = undefined, timeoutMs = 60000
         client_id: resolvedClientId,
         ux_mode: 'popup',
         cancel_on_tap_outside: true,
+        error_callback: (err) => {
+          const type = String(err?.type || '');
+          if (type === 'popup_closed') {
+            finish({
+              ok: false,
+              available: true,
+              idToken: null,
+              cancelled: true,
+              reason: 'Google Sign-In was cancelled.'
+            });
+          } else if (type === 'popup_failed_to_open') {
+            finish({
+              ok: false,
+              available: true,
+              idToken: null,
+              cancelled: false,
+              reason: 'Google Sign-In popup was blocked by your browser. Allow popups and try again.'
+            });
+          } else {
+            finish({
+              ok: false,
+              available: true,
+              idToken: null,
+              cancelled: false,
+              reason: 'Google Sign-In failed. Please try again.'
+            });
+          }
+        },
         callback: (response) => {
           const token = typeof response?.credential === 'string' ? response.credential.trim() : '';
           if (token) {
@@ -223,12 +251,23 @@ export async function signInWithGoogle({ clientId = undefined, timeoutMs = 60000
             (typeof notification.getSkippedReason === 'function' &&
               notification.getSkippedReason()) ||
             '';
+          const friendly = {
+            unregistered_origin:
+              'Google Sign-In is not enabled for this website address yet. Please try email sign-in.',
+            invalid_client: 'Google Sign-In is not configured correctly. Please try email sign-in.',
+            missing_client_id: 'Google Sign-In is not configured. Please try email sign-in.',
+            suppressed_by_user:
+              'Google Sign-In was dismissed earlier. Clear the site setting for Google prompts or try again later.',
+            opt_out_or_no_session: 'No Google session found. Sign in to Google in your browser and try again.'
+          }[String(detail)];
           finish({
             ok: false,
             available: true,
             idToken: null,
             cancelled: false,
-            reason: detail
+            reason: friendly
+              ? friendly
+              : detail
               ? `Google Sign-In prompt could not be shown (${detail}).`
               : 'Google Sign-In prompt was blocked or dismissed. Allow sign-in popups and try again.'
           });

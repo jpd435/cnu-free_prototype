@@ -45,6 +45,7 @@ import {
 import { trapFocusInModal } from './ui/dialog.js';
 import { scanTimetableImage, cancelPendingOcr } from './ocr-mock.js';
 import { signInWithGoogle } from './auth-google.js';
+import { validateAuthForm } from './validators.js';
 import {
   now,
   status,
@@ -99,25 +100,22 @@ function capturePersonStatuses(state, currentNow) {
 async function verifyProductionSession() {
   if (isInspectorMode() || isPublicShareRoute() || typeof fetch !== 'function') return;
   const st = repo.getState();
-  const token = st?.session?.apiToken;
-  if (!token) {
-    if (st?.session?.loggedIn) {
-      // Unverified local-only session without a backend token stays as-is if offline;
-      // fresh unauthenticated production state already opens on Welcome (Screen 26).
-      return;
-    }
-    return;
-  }
+  const token = st?.session?.apiToken || null;
+  const wasLoggedIn = Boolean(st?.session?.loggedIn);
 
   try {
     const res = await fetch('/api/auth/me', {
       method: 'GET',
-      headers: { Authorization: `Bearer ${token}` }
+      credentials: 'same-origin',
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
     });
     if (res.status === 401) {
-      repo.dispatch('RESET_TO_PRODUCTION_AUTH', {});
-      resetStacksTo('26');
-      renderCurrentScreen({ preserveTimelineScroll: false });
+      const cur = repo.getState();
+      if (cur?.session?.loggedIn && (cur.session.apiToken || null) === token) {
+        repo.dispatch('RESET_TO_PRODUCTION_AUTH', {});
+        resetStacksTo('26');
+        renderCurrentScreen({ preserveTimelineScroll: false });
+      }
       return;
     }
     if (!res.ok) return;
@@ -126,10 +124,13 @@ async function verifyProductionSession() {
       repo.dispatch('HYDRATE_AUTH_SESSION', {
         user: data.user,
         entries: Array.isArray(data.entries) ? data.entries : [],
-        token
+        token: data.token || token || null
       });
       scheduleBoundaryTimer(collectAllSchedules);
-      resetStacksTo('1');
+      const viewId = getRouterState().currentViewId;
+      if (!wasLoggedIn || viewId === '26' || viewId === '27') {
+        resetStacksTo('1');
+      }
       renderCurrentScreen({ preserveTimelineScroll: false });
     }
   } catch (_e) {
@@ -1523,6 +1524,7 @@ function bindAppEvents(phoneFrame) {
         try {
           const authRes = await fetch('/api/auth/google', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ idToken: gRes.idToken })
           });
@@ -1611,7 +1613,12 @@ function bindAppEvents(phoneFrame) {
       }
 
       case 'send-reset-link': {
-        const email = state.ui.forgotPasswordEmail || 'francis@cnu.edu.ph';
+        const email =
+          state.ui.forgotPasswordEmail || (isInspectorMode() ? 'francis@cnu.edu.ph' : '');
+        if (!email) {
+          showToast('Enter your recovery email first');
+          break;
+        }
         haptics.success();
         showToast(`Reset link sent to ${email}`);
         repo.dispatch('SET_UI', { forgotPasswordExpanded: false });
@@ -1620,6 +1627,69 @@ function bindAppEvents(phoneFrame) {
       }
 
       case 'submit-auth-form': {
+        if (!isInspectorMode() && typeof fetch === 'function') {
+          const mode = state.ui.authMode === 'create' ? 'create' : 'signin';
+          const form = state.ui.authForm || {};
+          const validation = validateAuthForm(form, mode);
+          if (!validation.valid) {
+            repo.dispatch('SET_UI', { authErrors: validation.errors });
+            renderCurrentScreen();
+            return;
+          }
+          const cleanUsername = String(form.username || form.email?.split('@')[0] || '')
+            .trim()
+            .toLowerCase()
+            .replace(/^@/, '');
+          const payload =
+            mode === 'create'
+              ? {
+                  username: cleanUsername,
+                  email: String(form.email || '').trim().toLowerCase() || undefined,
+                  password: form.password,
+                  firstName: String(form.firstName || '').trim(),
+                  lastName: String(form.lastName || '').trim()
+                }
+              : { username: cleanUsername, password: form.password };
+          let authRes = null;
+          let data = null;
+          try {
+            authRes = await fetch(mode === 'create' ? '/api/auth/register' : '/api/auth/login', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+            try {
+              data = await authRes.json();
+            } catch (_e) {}
+          } catch (_e) {
+            repo.dispatch('SET_UI', {
+              authErrors: { username: 'Could not reach the server. Check your connection and try again.' }
+            });
+            renderCurrentScreen();
+            return;
+          }
+          if (!authRes.ok || !data?.ok || !data?.user) {
+            const msg = data?.error || `Could not ${mode === 'create' ? 'create account' : 'sign in'}.`;
+            repo.dispatch('SET_UI', {
+              authErrors: authRes.status === 401 ? { password: msg } : { username: msg }
+            });
+            renderCurrentScreen();
+            return;
+          }
+          repo.dispatch('HYDRATE_AUTH_SESSION', {
+            user: data.user,
+            entries: data.entries || [],
+            token: data.token
+          });
+          repo.dispatch('SET_UI', {
+            authErrors: {},
+            authForm: { ...(repo.getState().ui.authForm || {}), password: '' }
+          });
+          haptics.success();
+          resetStacksTo('1');
+          break;
+        }
         const res = repo.dispatch('AUTH_SUBMIT', { mode: state.ui.authMode });
         if (!res.ok) {
           repo.dispatch('SET_UI', { authErrors: res.errors || {} });
@@ -2042,6 +2112,7 @@ async function startOcrScanFlow(pickedPhoto = null) {
   const state = repo.getState();
   const res = await scanTimetableImage({
     forceFailure: Boolean(state.forceOcrFailure),
+    apiToken: state.session?.apiToken || null,
     signal: _ocrAbortController.signal,
     image: pickedPhoto || state.ui?.importedTimetablePhoto
   });

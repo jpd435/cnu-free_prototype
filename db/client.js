@@ -11,7 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { buildSeedRecords, seedDatabaseIfEmpty } from './init.js';
+import { buildSeedRecords, seedDatabaseIfEmpty, ensureSchema } from './init.js';
 
 const { Pool } = pg;
 
@@ -19,6 +19,18 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_DATA_DIR = path.join(__dirname, '..', 'data');
 const DEFAULT_DB_FILE = path.join(DEFAULT_DATA_DIR, 'db.json');
+function resolveDefaultDbFile() {
+  return process.env.LOCAL_DB_FILE ? path.resolve(process.env.LOCAL_DB_FILE) : DEFAULT_DB_FILE;
+}
+
+function resolveLocalAutoSeed(autoSeed) {
+  if (typeof autoSeed === 'boolean') return autoSeed;
+  if (process.env.SEED_DEMO_ROSTER === 'true') return true;
+  if (process.env.SEED_DEMO_ROSTER === 'false') return false;
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL) return false;
+  return true;
+}
+
 const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /* --------------------------------------------------------------------------
@@ -172,7 +184,11 @@ export function normalizePostgresConnectionConfig(databaseUrl = '') {
   return { connectionString: normalizedUrl, ssl: { rejectUnauthorized: false } };
 }
 
-export function createPostgresAdapter({ databaseUrl = '', pool: providedPool = null } = {}) {
+export function createPostgresAdapter({
+  databaseUrl = '',
+  pool: providedPool = null,
+  autoSeed = process.env.SEED_DEMO_ROSTER === 'true'
+} = {}) {
   const { connectionString, ssl } = normalizePostgresConnectionConfig(databaseUrl);
   const pool =
     providedPool ||
@@ -194,7 +210,11 @@ export function createPostgresAdapter({ databaseUrl = '', pool: providedPool = n
 
   async function ensureReady() {
     if (!_initPromise) {
-      _initPromise = seedDatabaseIfEmpty(pool).catch((err) => {
+      const init =
+        autoSeed === true
+          ? seedDatabaseIfEmpty(pool)
+          : ensureSchema(pool).then(() => ({ seeded: false, userCount: 0, entryCount: 0 }));
+      _initPromise = init.catch((err) => {
         _initPromise = null;
         throw err;
       });
@@ -527,8 +547,9 @@ export function createPostgresAdapter({ databaseUrl = '', pool: providedPool = n
 /* --------------------------------------------------------------------------
    Local JSON File Fallback Adapter (when DATABASE_URL is unset)
    -------------------------------------------------------------------------- */
-export function createLocalFileAdapter({ dbFile = DEFAULT_DB_FILE } = {}) {
+export function createLocalFileAdapter({ dbFile = resolveDefaultDbFile(), autoSeed } = {}) {
   let _db = null;
+  const shouldSeed = resolveLocalAutoSeed(autoSeed);
 
   function saveDatabase(db = _db) {
     if (!db) return;
@@ -561,6 +582,12 @@ export function createLocalFileAdapter({ dbFile = DEFAULT_DB_FILE } = {}) {
       } catch (_e) {
         // fallback to seed
       }
+    }
+
+    if (!shouldSeed) {
+      _db = { users: {}, shareLinks: {}, sessions: {}, groups: [], createdAt: Date.now() };
+      saveDatabase(_db);
+      return _db;
     }
 
     const { users: seedUsers, entries: seedEntries, groups } = buildSeedRecords();
@@ -851,12 +878,21 @@ export function createLocalFileAdapter({ dbFile = DEFAULT_DB_FILE } = {}) {
 let _activeClient = null;
 let _activeUrlKey = null;
 
-export function createDatabaseClient({ databaseUrl = process.env.DATABASE_URL, pool = null, dbFile = DEFAULT_DB_FILE } = {}) {
+export function createDatabaseClient({
+  databaseUrl = process.env.DATABASE_URL,
+  pool = null,
+  dbFile = resolveDefaultDbFile(),
+  autoSeed
+} = {}) {
   const cleanUrl = String(databaseUrl || '').trim();
   if (cleanUrl || pool) {
-    return createPostgresAdapter({ databaseUrl: cleanUrl, pool });
+    return createPostgresAdapter({
+      databaseUrl: cleanUrl,
+      pool,
+      ...(typeof autoSeed === 'boolean' ? { autoSeed } : {})
+    });
   }
-  return createLocalFileAdapter({ dbFile });
+  return createLocalFileAdapter({ dbFile, autoSeed });
 }
 
 export function getDbClient() {

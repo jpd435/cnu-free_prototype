@@ -78,13 +78,14 @@ export function resetDatabase() {
 /* --------------------------------------------------------------------------
    API Helpers & Constants
    -------------------------------------------------------------------------- */
-function sendJson(res, statusCode, data) {
+function sendJson(res, statusCode, data, extraHeaders = {}) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-cache',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    ...extraHeaders
   });
   res.end(JSON.stringify(data));
   return true;
@@ -127,6 +128,12 @@ const GEMINI_OCR_RESPONSE_SCHEMA = {
   required: ['classes']
 };
 
+function makeBadJsonError() {
+  const err = new Error('Invalid JSON request body');
+  err.statusCode = 400;
+  return err;
+}
+
 function parseJsonBody(req, maxBytes = DEFAULT_MAX_BODY_BYTES) {
   // Handle pre-parsed bodies in serverless runtimes (e.g., Vercel Node functions)
   if (req.body !== undefined && req.body !== null) {
@@ -147,9 +154,8 @@ function parseJsonBody(req, maxBytes = DEFAULT_MAX_BODY_BYTES) {
     }
     try {
       return Promise.resolve(rawStr ? JSON.parse(rawStr) : {});
-    } catch (err) {
-      err.statusCode = 400;
-      return Promise.reject(err);
+    } catch (_err) {
+      return Promise.reject(makeBadJsonError());
     }
   }
 
@@ -183,9 +189,8 @@ function parseJsonBody(req, maxBytes = DEFAULT_MAX_BODY_BYTES) {
       settled = true;
       try {
         resolve(body ? JSON.parse(body) : {});
-      } catch (err) {
-        err.statusCode = 400;
-        reject(err);
+      } catch (_err) {
+        reject(makeBadJsonError());
       }
     });
     req.on('error', fail);
@@ -264,10 +269,55 @@ function extractBearerToken(req) {
   return match ? match[1].trim() : '';
 }
 
+export const SESSION_COOKIE_NAME = 'cnu_free_session';
+const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+
+function isHttpsRequest(req) {
+  const proto = String(req?.headers?.['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return proto === 'https' || Boolean(req?.socket?.encrypted) || process.env.VERCEL === '1';
+}
+
+function buildSessionCookie(token, req) {
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SECONDS}${
+    isHttpsRequest(req) ? '; Secure' : ''
+  }`;
+}
+
+function buildClearedSessionCookie(req) {
+  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${
+    isHttpsRequest(req) ? '; Secure' : ''
+  }`;
+}
+
+function extractCookieToken(req) {
+  const headers = req?.headers || {};
+  const raw = headers.cookie ?? headers.Cookie ?? '';
+  if (typeof raw !== 'string' || !raw) return '';
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    if (part.slice(0, idx).trim() !== SESSION_COOKIE_NAME) continue;
+    const value = part.slice(idx + 1).trim();
+    try {
+      return decodeURIComponent(value);
+    } catch (_e) {
+      return value;
+    }
+  }
+  return '';
+}
+
+function extractSessionToken(req) {
+  return extractBearerToken(req) || extractCookieToken(req);
+}
+
 async function requireAuthSession(req, res, db) {
-  const token = extractBearerToken(req);
+  const token = extractSessionToken(req);
   if (!token) {
-    sendJson(res, 401, { ok: false, error: 'Authentication required (missing Bearer token)' });
+    sendJson(res, 401, { ok: false, error: 'Authentication required' });
     return null;
   }
   const session = await db.getSession(token);
@@ -277,6 +327,7 @@ async function requireAuthSession(req, res, db) {
   }
   return {
     ...session,
+    token,
     userId: String(session.userId).trim().toLowerCase()
   };
 }
@@ -344,12 +395,17 @@ export async function handleApiRequest(req, res) {
     });
 
     const session = await db.createSession(newUser.id);
-    return sendJson(res, 201, {
-      ok: true,
-      user: stripPasswordHash(newUser),
-      entries: newUser.entries || [],
-      token: session.token
-    });
+    return sendJson(
+      res,
+      201,
+      {
+        ok: true,
+        user: stripPasswordHash(newUser),
+        entries: newUser.entries || [],
+        token: session.token
+      },
+      { 'Set-Cookie': buildSessionCookie(session.token, req) }
+    );
   }
 
   // 2. POST /api/auth/login
@@ -370,12 +426,26 @@ export async function handleApiRequest(req, res) {
     }
 
     const session = await db.createSession(user.id);
-    return sendJson(res, 200, {
-      ok: true,
-      user: stripPasswordHash(user),
-      entries: user.entries || [],
-      token: session.token
-    });
+    return sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        user: stripPasswordHash(user),
+        entries: user.entries || [],
+        token: session.token
+      },
+      { 'Set-Cookie': buildSessionCookie(session.token, req) }
+    );
+  }
+
+  // 2.1 POST /api/auth/logout (revokes server session + clears cookie)
+  if (method === 'POST' && pathname === '/api/auth/logout') {
+    const token = extractSessionToken(req);
+    if (token) {
+      await db.deleteSession(token);
+    }
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildClearedSessionCookie(req) });
   }
 
   // 2a. GET /api/auth/me (Verify active Bearer session and return current user + entries)
@@ -389,7 +459,8 @@ export async function handleApiRequest(req, res) {
     return sendJson(res, 200, {
       ok: true,
       user: stripPasswordHash(user),
-      entries: user.entries || []
+      entries: user.entries || [],
+      token: auth.token
     });
   }
 
@@ -401,7 +472,7 @@ export async function handleApiRequest(req, res) {
     } catch (err) {
       return sendJson(res, err.statusCode || 400, {
         ok: false,
-        error: err.message || 'Invalid request body'
+        error: err.statusCode && err.statusCode < 500 ? err.message : 'Invalid request body'
       });
     }
 
@@ -447,6 +518,15 @@ export async function handleApiRequest(req, res) {
 
     if (String(tokenInfo?.aud || '').trim() !== expectedClientId) {
       return sendJson(res, 401, { ok: false, error: 'Google token audience mismatch' });
+    }
+
+    const issuer = tokenInfo?.iss;
+    if (issuer !== undefined && issuer !== 'accounts.google.com' && issuer !== 'https://accounts.google.com') {
+      return sendJson(res, 401, { ok: false, error: 'Invalid Google ID token issuer' });
+    }
+    const expSeconds = Number(tokenInfo?.exp);
+    if (tokenInfo?.exp !== undefined && Number.isFinite(expSeconds) && expSeconds * 1000 <= Date.now()) {
+      return sendJson(res, 401, { ok: false, error: 'Google ID token has expired' });
     }
 
     if (String(tokenInfo?.email_verified) !== 'true') {
@@ -513,19 +593,29 @@ export async function handleApiRequest(req, res) {
     }
 
     const session = await db.createSession(userRecord.id);
-    return sendJson(res, 200, {
-      ok: true,
-      user: stripPasswordHash(userRecord),
-      entries: userRecord.entries || [],
-      token: session.token,
-      isNewUser
-    });
+    return sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        user: stripPasswordHash(userRecord),
+        entries: userRecord.entries || [],
+        token: session.token,
+        isNewUser
+      },
+      { 'Set-Cookie': buildSessionCookie(session.token, req) }
+    );
   }
 
   // 3. GET /api/users/:username
   const userMatch = pathname.match(/^\/api\/users\/([^/]+)$/);
   if (userMatch && method === 'GET') {
+    const auth = await requireAuthSession(req, res, db);
+    if (!auth) return true;
     const uId = decodeURIComponent(userMatch[1]).toLowerCase();
+    if (auth.userId !== uId) {
+      return sendJson(res, 403, { ok: false, error: 'Forbidden: cannot read another user account' });
+    }
     const user = await db.getUserById(uId);
     if (!user) {
       return sendJson(res, 404, { ok: false, error: 'User not found' });
@@ -545,7 +635,12 @@ export async function handleApiRequest(req, res) {
     if (!deleted) {
       return sendJson(res, 404, { ok: false, error: 'User not found' });
     }
-    return sendJson(res, 200, { ok: true, deleted: true });
+    return sendJson(
+      res,
+      200,
+      { ok: true, deleted: true },
+      { 'Set-Cookie': buildClearedSessionCookie(req) }
+    );
   }
 
   // 5. GET /api/schedules/:userId & PUT /api/schedules/:userId
@@ -554,6 +649,11 @@ export async function handleApiRequest(req, res) {
     const uId = decodeURIComponent(scheduleMatch[1]).toLowerCase();
 
     if (method === 'GET') {
+      const auth = await requireAuthSession(req, res, db);
+      if (!auth) return true;
+      if (auth.userId !== uId) {
+        return sendJson(res, 403, { ok: false, error: "Forbidden: cannot read another user's schedule" });
+      }
       const entries = await db.getScheduleEntries(uId);
       if (entries === null) {
         return sendJson(res, 404, { ok: false, error: 'User not found' });
@@ -747,13 +847,16 @@ export async function handleApiRequest(req, res) {
 
   // 9. POST /api/ocr/import (Server-Side Google Gemini Vision Timetable OCR)
   if (method === 'POST' && pathname === '/api/ocr/import') {
+    const ocrAuth = await requireAuthSession(req, res, db);
+    if (!ocrAuth) return true;
+
     let body;
     try {
       body = await parseJsonBody(req, OCR_MAX_BODY_BYTES);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, {
         ok: false,
-        error: err.message || 'Invalid OCR request body'
+        error: err.statusCode && err.statusCode < 500 ? err.message : 'Invalid OCR request body'
       });
     }
 
@@ -848,14 +951,13 @@ export async function handleApiRequest(req, res) {
     }
 
     if (!geminiRes.ok) {
-      let errDetail = '';
-      try {
-        const errJson = await geminiRes.json();
-        errDetail = errJson?.error?.message || '';
-      } catch (_e) {}
+      console.error('[ocr] Gemini upstream error, HTTP', geminiRes.status);
       return sendJson(res, 502, {
         ok: false,
-        error: errDetail ? `OCR service error: ${errDetail}` : `OCR service error (HTTP ${geminiRes.status})`
+        error:
+          geminiRes.status === 429
+            ? 'OCR rate limit reached. Please wait a moment and try again.'
+            : 'The OCR service could not process this timetable right now. Please try again.'
       });
     }
 
@@ -911,7 +1013,14 @@ export async function handleRequest(req, res) {
     const handled = await handleApiRequest(req, res);
     if (handled) return;
   } catch (err) {
-    return sendJson(res, err.statusCode || 500, { ok: false, error: err.message || 'Server error' });
+    const statusCode = Number(err?.statusCode) || 500;
+    if (statusCode >= 500) {
+      console.error('[api] Unhandled error:', err?.message || err);
+    }
+    return sendJson(res, statusCode, {
+      ok: false,
+      error: statusCode >= 500 ? 'Internal server error' : String(err?.message || 'Request failed')
+    });
   }
 
   const urlPath = (req.url || '/').split('?')[0];

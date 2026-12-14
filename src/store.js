@@ -176,6 +176,12 @@ function saveApiTokenForUser(expectedUserId, token) {
   persistStateBeforeEmit(_state);
 }
 
+function resetSelfSelectors() {
+  if (!_state.ownerScheduleRev) _state.ownerScheduleRev = {};
+  _state.ownerScheduleRev.francis = (_state.ownerScheduleRev.francis || 1) + 1;
+  _selectorCache.clear();
+}
+
 function syncScheduleToServer(userId, entries = []) {
   if (!userId || typeof fetch !== 'function') return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
@@ -183,6 +189,7 @@ function syncScheduleToServer(userId, entries = []) {
     Promise.resolve(
       fetch(`/api/schedules/${encodeURIComponent(userId)}`, {
         method: 'PUT',
+        credentials: 'same-origin',
         headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ entries: Array.isArray(entries) ? entries : [] })
       })
@@ -275,7 +282,7 @@ function loadInitialStateSync() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (isBrowserProduction) {
-        if (parsed?.dataMode === 'production' || parsed?.session?.apiToken) {
+        if (parsed?.dataMode === 'production') {
           const migrated = migrateState(parsed);
           migrated.dataMode = 'production';
           return ensureScheduleRevs(migrated);
@@ -2055,6 +2062,9 @@ export const repo = {
       const raw = await storageBridge.get(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
+        if (typeof window !== 'undefined' && !isInspectorMode() && parsed?.dataMode !== 'production') {
+          return _state;
+        }
         _state = ensureScheduleRevs(migrateState(parsed));
         _selectorCache.clear();
         notifyListeners();
@@ -2366,6 +2376,7 @@ export const repo = {
           _state.scheduleRev = (_state.scheduleRev || 1) + 1;
           _state.ownerScheduleRev[cleanUsername] = 1;
           invalidateSelectorsForChange({ ownerId: cleanUsername });
+        resetSelfSelectors();
 
           _state.session = {
             loggedIn: true,
@@ -2380,6 +2391,7 @@ export const repo = {
             Promise.resolve(
               fetch('/api/auth/register', {
                 method: 'POST',
+                credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   username: cleanUsername,
@@ -2459,6 +2471,7 @@ export const repo = {
           _state.scheduleRev = (_state.scheduleRev || 1) + 1;
           _state.ownerScheduleRev[account.id] = (_state.ownerScheduleRev[account.id] || 1) + 1;
           invalidateSelectorsForChange({ ownerId: account.id });
+        resetSelfSelectors();
 
           const loginUserId = _state.user.id;
           const hasZeroClasses = (_state.user.entries || []).length === 0;
@@ -2475,6 +2488,7 @@ export const repo = {
             Promise.resolve(
               fetch('/api/auth/login', {
                 method: 'POST',
+                credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   username: cleanUsername,
@@ -2578,6 +2592,7 @@ export const repo = {
         _state.scheduleRev = (_state.scheduleRev || 1) + 1;
         _state.ownerScheduleRev[userId] = (_state.ownerScheduleRev[userId] || 1) + 1;
         invalidateSelectorsForChange({ ownerId: userId });
+        resetSelfSelectors();
 
         const hasZeroClasses = resolvedEntries.length === 0;
         const incomingToken =
@@ -2656,6 +2671,7 @@ export const repo = {
         _state.scheduleRev = (_state.scheduleRev || 1) + 1;
         _state.ownerScheduleRev[userId] = (_state.ownerScheduleRev[userId] || 1) + 1;
         invalidateSelectorsForChange({ ownerId: userId });
+        resetSelfSelectors();
         _state.session = {
           loggedIn: true,
           userId,
@@ -2678,6 +2694,22 @@ export const repo = {
       }
 
       case 'SIGN_OUT': {
+        const prevToken = _state.session?.apiToken || null;
+        if (typeof fetch !== 'undefined' && (prevToken || _state.dataMode === 'production')) {
+          try {
+            Promise.resolve(
+              fetch('/api/auth/logout', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: getApiAuthHeaders({}, prevToken)
+              })
+            ).catch(() => {});
+          } catch (_e) {}
+        }
+        if (_state.dataMode === 'production') {
+          _state = ensureScheduleRevs(createProductionCleanState());
+          _selectorCache.clear();
+        }
         _state.session = {
           loggedIn: false,
           userId: null,
@@ -2703,11 +2735,14 @@ export const repo = {
         if (userIdToDelete && typeof fetch !== 'undefined') {
           fetch(`/api/users/${encodeURIComponent(userIdToDelete)}`, {
             method: 'DELETE',
+            credentials: 'same-origin',
             headers: getApiAuthHeaders({}, apiTokenToUse)
           }).catch(() => {});
         }
 
-        const wiped = ensureScheduleRevs(createCleanState());
+        const wiped = ensureScheduleRevs(
+          _state.dataMode === 'production' ? createProductionCleanState() : createCleanState()
+        );
         wiped.session = {
           loggedIn: false,
           userId: null,
@@ -3314,8 +3349,18 @@ export const repo = {
             ? payload.days
             : [typeof payload.dayIndex === 'number' ? payload.dayIndex : 0];
           _state.ui.classForm = {
-            activity: payload.activity !== undefined ? payload.activity : 'ITEC309 (ZT32Am)',
-            room: payload.room !== undefined ? payload.room : 'ZT32Am',
+            activity:
+              payload.activity !== undefined
+                ? payload.activity
+                : _state.dataMode === 'production'
+                ? ''
+                : 'ITEC309 (ZT32Am)',
+            room:
+              payload.room !== undefined
+                ? payload.room
+                : _state.dataMode === 'production'
+                ? ''
+                : 'ZT32Am',
             days,
             starts: minutesToTimeInput(startMins),
             ends: minutesToTimeInput(endMins),
@@ -3327,7 +3372,7 @@ export const repo = {
       }
 
       case 'RESET_OCR_DRAFTS': {
-        _state.ocrDrafts = createDefaultOcrDrafts();
+        _state.ocrDrafts = _state.dataMode === 'production' ? [] : createDefaultOcrDrafts();
         _state.ui.ocrError = null;
         break;
       }
@@ -3450,6 +3495,7 @@ export const repo = {
         if (typeof fetch !== 'undefined') {
           fetch('/api/share-links', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
               token,
@@ -3479,6 +3525,7 @@ export const repo = {
           if (typeof fetch !== 'undefined') {
             fetch(`/api/share-links/${encodeURIComponent(link.token || link.id)}`, {
               method: 'DELETE',
+              credentials: 'same-origin',
               headers: getApiAuthHeaders()
             }).catch(() => {});
           }
@@ -3533,7 +3580,9 @@ export const repo = {
          -------------------------------------------------------------------- */
       case 'SAVE_PROFILE': {
         const form = { ..._state.ui.editProfileForm, ...payload };
-        const check = validateProfileForm(form, _state.user);
+        const check = validateProfileForm(form, _state.user, {
+          ignoreStaticTaken: _state.dataMode === 'production'
+        });
         if (!check.valid) {
           return { ok: false, errors: check.errors };
         }
