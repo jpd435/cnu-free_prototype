@@ -351,7 +351,9 @@ export async function scanTimetableImage({
       cancelled: false,
       error: null,
       drafts,
-      image
+      image,
+      truncated: Boolean(data?.truncated),
+      warning: data?.warning || null
     };
   } catch (err) {
     if (timedOut) {

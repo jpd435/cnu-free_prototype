@@ -48,7 +48,7 @@ import { overlap } from '../src/overlap.js';
 import { validateClassEntry, validateUsername, validateAuthForm, validateGroupName, validateProposalInput, validateShareLinkConfig, validateAccessRuleInput } from '../src/validators.js';
 import { repo, selectFriendsAvailability, generateSecureToken, STORAGE_KEY, THEME_STORAGE_KEY, loadThemeMode } from '../src/store.js';
 import { storageBridge } from '../src/native.js';
-import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase, extractJsonFromGeminiText, normalizeGeminiOcrClasses, parseOcrDayTokens, parseOcrTimeWithMeta, detectOcrConfusable, isNoiseOcrEntry } from '../server.js';
+import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase, extractJsonFromGeminiText, rescuePartialClassesFromTruncatedJson, resolveOcrMaxOutputTokens, DEFAULT_OCR_MAX_OUTPUT_TOKENS, normalizeGeminiOcrClasses, parseOcrDayTokens, parseOcrTimeWithMeta, detectOcrConfusable, isNoiseOcrEntry } from '../server.js';
 import { createDatabaseClient, createLocalFileAdapter, normalizePostgresConnectionConfig } from '../db/client.js';
 import { buildSeedRecords, seedDatabaseIfEmpty, hashPassword, hashLegacySha256, verifyPassword } from '../db/init.js';
 import vercelApiHandler from '../api/[...route].js';
@@ -3102,10 +3102,11 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(overlapping.overlaps.length).toBeGreaterThanOrEqual(1);
       expect(overlapping.duplicates.length).toBe(1);
 
-      // Verify server.js configures lean systemInstruction, maxOutputTokens, temperature: 0, and thinkingBudget: 0
+      // Verify server.js configures lean systemInstruction, high maxOutputTokens (8192 default), temperature: 0, and thinkingBudget: 0
       const serverSrc = fs.readFileSync(path.resolve('server.js'), 'utf8');
       expect(serverSrc).toContain('systemInstruction');
-      expect(serverSrc).toContain('maxOutputTokens: 2048');
+      expect(serverSrc).toContain('DEFAULT_OCR_MAX_OUTPUT_TOKENS = 8192');
+      expect(serverSrc).toContain('maxOutputTokens');
       expect(serverSrc).toContain('temperature: 0');
       expect(serverSrc).toContain('thinkingBudget: 0');
     });
@@ -3832,6 +3833,183 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(css).toContain('[data-theme="dark"] .icon-btn');
       expect(css).toContain('[data-theme="dark"] .weekday-pill.active');
       expect(css).toContain('[data-theme="dark"] .seg-btn.active');
+    });
+  });
+
+  describe('OCR dense timetable budget & MAX_TOKENS partial-JSON rescue', () => {
+    it('sends maxOutputTokens: 8192 (and honors OCR_MAX_OUTPUT_TOKENS) with thinkingBudget: 0 and handles dense + truncated responses cleanly', async () => {
+      expect(DEFAULT_OCR_MAX_OUTPUT_TOKENS).toBe(8192);
+      expect(resolveOcrMaxOutputTokens(undefined)).toBe(8192);
+      expect(resolveOcrMaxOutputTokens('12288')).toBe(12288);
+      expect(resolveOcrMaxOutputTokens('500')).toBe(8192);
+      expect(resolveOcrMaxOutputTokens('999999')).toBe(8192);
+
+      // Direct unit check on rescuePartialClassesFromTruncatedJson (unclosed fence + cut-off trailing object)
+      const partialRaw =
+        '```json\n{"classes":[' +
+        '{"title":"ITEC307","detail":"D414","days":["M","W"],"startTime":"9:00 AM","endTime":"10:30 AM","needsReview":false},' +
+        '{"title":"ITMC311","detail":"Lab 2","days":["T","TH"],"startTime":"10:30 AM","endTime":"12:00NN","needsReview":false},' +
+        '{"title":"PHILO101","detail":"Room \\"A1\\""';
+      const rescued = rescuePartialClassesFromTruncatedJson(partialRaw);
+      expect(rescued).toHaveLength(2);
+      expect(rescued[0].title).toBe('ITEC307');
+      expect(rescued[1].title).toBe('ITMC311');
+
+      await resetDatabase();
+      const mockReqRes = (method, url, body = null, extraHeaders = {}) => {
+        const rawBody = body ? JSON.stringify(body) : '';
+        const req = {
+          method,
+          url,
+          headers: { host: 'localhost:3000', ...extraHeaders },
+          on(ev, cb) {
+            if (ev === 'data' && rawBody) cb(Buffer.from(rawBody, 'utf8'));
+            if (ev === 'end') cb();
+          }
+        };
+        let statusCode = 200;
+        let payload = null;
+        const res = {
+          writeHead: (code) => {
+            statusCode = code;
+          },
+          end: (str) => {
+            try {
+              payload = JSON.parse(str);
+            } catch {
+              payload = str;
+            }
+          },
+          getStatus: () => statusCode,
+          getBody: () => payload
+        };
+        return { req, res };
+      };
+
+      const reg = mockReqRes('POST', '/api/auth/register', {
+        firstName: 'Dense',
+        username: `dense_${Date.now().toString(36)}`,
+        password: 'Password123!'
+      });
+      await handleApiRequest(reg.req, reg.res);
+      const authHeader = { authorization: `Bearer ${reg.res.getBody().token}` };
+      const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+      const origFetch = globalThis.fetch;
+      const prevKey = process.env.GEMINI_API_KEY;
+      const prevModel = process.env.GEMINI_MODEL;
+      const prevMaxOut = process.env.OCR_MAX_OUTPUT_TOKENS;
+      const capturedConfigs = [];
+
+      try {
+        process.env.GEMINI_API_KEY = 'test-dense-ocr-key';
+        process.env.GEMINI_MODEL = 'gemini-2.5-flash';
+        delete process.env.OCR_MAX_OUTPUT_TOKENS;
+
+        // 1. Dense 18-class response succeeds and request carries maxOutputTokens: 8192 + thinkingBudget: 0
+        const denseClasses = Array.from({ length: 18 }, (_, i) => ({
+          title: `SUBJ${100 + i}`,
+          detail: `D${400 + i}`,
+          days: [i % 2 === 0 ? 'MW' : 'TTH'],
+          startTime: `${8 + (i % 6)}:00 AM`,
+          endTime: `${9 + (i % 6)}:00 AM`,
+          needsReview: false
+        }));
+
+        globalThis.fetch = async (_url, opts) => {
+          capturedConfigs.push(JSON.parse(opts.body).generationConfig);
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [
+                {
+                  finishReason: 'STOP',
+                  content: { parts: [{ text: JSON.stringify({ classes: denseClasses }) }] }
+                }
+              ]
+            })
+          };
+        };
+
+        const denseCall = mockReqRes(
+          'POST',
+          '/api/ocr/import',
+          { mimeType: 'image/png', imageBase64: tinyPngB64 },
+          authHeader
+        );
+        await handleApiRequest(denseCall.req, denseCall.res);
+        expect(denseCall.res.getStatus()).toBe(200);
+        expect(denseCall.res.getBody().drafts).toHaveLength(18);
+        expect(denseCall.res.getBody().truncated).toBeUndefined();
+        expect(capturedConfigs[0].maxOutputTokens).toBe(8192);
+        expect(capturedConfigs[0].thinkingConfig).toEqual({ thinkingBudget: 0 });
+
+        // 2. MAX_TOKENS with partially complete JSON rescues complete valid classes and flags truncated: true
+        process.env.OCR_MAX_OUTPUT_TOKENS = '16384';
+        globalThis.fetch = async (_url, opts) => {
+          capturedConfigs.push(JSON.parse(opts.body).generationConfig);
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [
+                {
+                  finishReason: 'MAX_TOKENS',
+                  content: { parts: [{ text: partialRaw }] }
+                }
+              ]
+            })
+          };
+        };
+
+        const rescueCall = mockReqRes(
+          'POST',
+          '/api/ocr/import',
+          { mimeType: 'image/png', imageBase64: tinyPngB64 },
+          authHeader
+        );
+        await handleApiRequest(rescueCall.req, rescueCall.res);
+        expect(capturedConfigs[1].maxOutputTokens).toBe(16384);
+        expect(rescueCall.res.getStatus()).toBe(200);
+        expect(rescueCall.res.getBody().truncated).toBe(true);
+        expect(rescueCall.res.getBody().warning).toContain('output limit');
+        expect(rescueCall.res.getBody().drafts).toHaveLength(2);
+        expect(rescueCall.res.getBody().drafts[0].detail).toBe('D414');
+
+        // 3. MAX_TOKENS with zero complete classes returns 422 OCR_TRUNCATED with clear user message
+        globalThis.fetch = async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [
+              {
+                finishReason: 'MAX_TOKENS',
+                content: { parts: [{ text: '{"classes":[{"title":"CUT_OFF_BEFORE_CLOSING' }] }
+              }
+            ]
+          })
+        });
+
+        const failTruncCall = mockReqRes(
+          'POST',
+          '/api/ocr/import',
+          { mimeType: 'image/png', imageBase64: tinyPngB64 },
+          authHeader
+        );
+        await handleApiRequest(failTruncCall.req, failTruncCall.res);
+        expect(failTruncCall.res.getStatus()).toBe(422);
+        expect(failTruncCall.res.getBody().code).toBe('OCR_TRUNCATED');
+        expect(failTruncCall.res.getBody().error).toContain('truncated');
+      } finally {
+        globalThis.fetch = origFetch;
+        if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+        else process.env.GEMINI_API_KEY = prevKey;
+        if (prevModel === undefined) delete process.env.GEMINI_MODEL;
+        else process.env.GEMINI_MODEL = prevModel;
+        if (prevMaxOut === undefined) delete process.env.OCR_MAX_OUTPUT_TOKENS;
+        else process.env.OCR_MAX_OUTPUT_TOKENS = prevMaxOut;
+      }
     });
   });
 });

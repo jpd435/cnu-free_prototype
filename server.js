@@ -94,6 +94,15 @@ function sendJson(res, statusCode, data, extraHeaders = {}) {
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024;
 const OCR_MAX_BODY_BYTES = 12 * 1024 * 1024;
 const OCR_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export const DEFAULT_OCR_MAX_OUTPUT_TOKENS = 8192;
+
+export function resolveOcrMaxOutputTokens(rawEnv = process.env.OCR_MAX_OUTPUT_TOKENS) {
+  const parsed = Number(rawEnv);
+  if (Number.isFinite(parsed) && parsed >= 1024 && parsed <= 65536) {
+    return Math.round(parsed);
+  }
+  return DEFAULT_OCR_MAX_OUTPUT_TOKENS;
+}
 const ALLOWED_OCR_MIME_TYPES = new Set([
   'image/jpeg',
   'image/png',
@@ -389,6 +398,75 @@ export function extractJsonFromGeminiText(rawText) {
     }
     return null;
   }
+}
+
+export function rescuePartialClassesFromTruncatedJson(rawText) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return [];
+
+  // Strip either a complete markdown fence or an unclosed leading ```json fence
+  const closedFence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = closedFence
+    ? closedFence[1].trim()
+    : trimmed.replace(/^```(?:json)?\s*/i, '').trim();
+
+  // Locate the opening "[" of either "classes": [ ... or a top-level [ ...
+  const classesKeyMatch = candidate.match(/"classes"\s*:\s*\[/i);
+  const arrStart = classesKeyMatch
+    ? classesKeyMatch.index + classesKeyMatch[0].length - 1
+    : candidate.indexOf('[');
+  if (arrStart === -1) return [];
+
+  const rescued = [];
+  let inString = false;
+  let escaped = false;
+  let objDepth = 0;
+  let objStart = -1;
+
+  for (let i = arrStart + 1; i < candidate.length; i += 1) {
+    const ch = candidate[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (objDepth === 0) {
+        objStart = i;
+      }
+      objDepth += 1;
+    } else if (ch === '}') {
+      if (objDepth > 0) {
+        objDepth -= 1;
+        if (objDepth === 0 && objStart !== -1) {
+          const slice = candidate.slice(objStart, i + 1);
+          try {
+            const parsed = JSON.parse(slice);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              rescued.push(parsed);
+            }
+          } catch (_e) {
+            // Skip malformed fragment
+          }
+          objStart = -1;
+        }
+      }
+    } else if (ch === ']' && objDepth === 0) {
+      break;
+    }
+  }
+
+  return rescued;
 }
 
 function sanitizeUpstreamReason(rawMessage) {
@@ -1428,11 +1506,12 @@ export async function handleApiRequest(req, res) {
     const model = rawModel.replace(/^models\//i, '').trim() || 'gemini-2.5-flash';
     const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
+    const maxOutputTokens = resolveOcrMaxOutputTokens();
     const generationConfig = {
       responseMimeType: 'application/json',
       responseSchema: GEMINI_OCR_RESPONSE_SCHEMA,
       temperature: 0,
-      maxOutputTokens: 2048
+      maxOutputTokens
     };
     if (/^gemini-2\.5-flash/i.test(model)) {
       generationConfig.thinkingConfig = { thinkingBudget: 0 };
@@ -1543,22 +1622,27 @@ export async function handleApiRequest(req, res) {
       .trim();
 
     const parsedJson = extractJsonFromGeminiText(rawText);
-    if (!parsedJson && finishReason === 'MAX_TOKENS') {
-      return sendJson(res, 422, {
-        ok: false,
-        code: 'OCR_TRUNCATED',
-        error: 'The schedule file was too dense and the OCR response was truncated. Try uploading a single-page screenshot.'
-      });
-    }
+    const rescuedPartialClasses =
+      !parsedJson && finishReason === 'MAX_TOKENS'
+        ? rescuePartialClassesFromTruncatedJson(rawText)
+        : [];
 
     const rawClasses = Array.isArray(parsedJson)
       ? parsedJson
       : Array.isArray(parsedJson?.classes)
       ? parsedJson.classes
-      : [];
+      : rescuedPartialClasses;
     const drafts = normalizeGeminiOcrClasses(rawClasses);
 
     if (drafts.length === 0) {
+      if (finishReason === 'MAX_TOKENS') {
+        return sendJson(res, 422, {
+          ok: false,
+          code: 'OCR_TRUNCATED',
+          error:
+            'The schedule file was too dense and the OCR response was truncated before classes could be extracted. Try uploading a single-page screenshot or cropping to the timetable grid.'
+        });
+      }
       return sendJson(res, 422, {
         ok: false,
         code: parsedJson ? 'OCR_NO_CLASSES' : 'OCR_UNPARSEABLE',
@@ -1568,11 +1652,19 @@ export async function handleApiRequest(req, res) {
       });
     }
 
+    const wasTruncated = finishReason === 'MAX_TOKENS';
     return sendJson(res, 200, {
       ok: true,
       drafts,
       classes: drafts,
-      model
+      model,
+      ...(wasTruncated
+        ? {
+            truncated: true,
+            warning:
+              'This timetable was very dense and hit the scan output limit. Review the detected classes and add any missing rows manually.'
+          }
+        : {})
     });
   }
 

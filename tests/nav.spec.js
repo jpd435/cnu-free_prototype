@@ -1084,8 +1084,15 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     await page.locator('[data-action="open-import-timetable"]').first().click();
     await expect(page.locator('[data-screen-id="28"]')).toBeVisible();
 
-    const dropBox = await page.locator('.dropzone').boundingBox();
-    const helperBox = await page.locator('[data-screen-id="28"] .card').first().boundingBox();
+    // Wait for push animation to settle and measure both boxes in the same frame
+    const { dropBox, helperBox } = await page.evaluate(() => {
+      const d = document.querySelector('.dropzone').getBoundingClientRect();
+      const h = document.querySelector('[data-screen-id="28"] .card').getBoundingClientRect();
+      return {
+        dropBox: { x: d.x, width: d.width },
+        helperBox: { x: h.x, width: h.width }
+      };
+    });
     expect(dropBox.x).toBeGreaterThanOrEqual(14);
     expect(Math.abs(dropBox.x - helperBox.x)).toBeLessThanOrEqual(2);
     expect(Math.abs(dropBox.width - helperBox.width)).toBeLessThanOrEqual(2);
