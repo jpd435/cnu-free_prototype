@@ -489,6 +489,16 @@ export function renderClassFormScreen(state) {
                   data-action="prompt-delete-class"
                 >Delete class</button>
               `
+              : mode === 'edit-import-row'
+              ? `
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  style="color:var(--danger);"
+                  data-action="delete-ocr-draft"
+                  data-draft-id="${escapeHtml(state.ui.editingClassId || '')}"
+                >Remove from import</button>
+              `
               : ''
           }
         </div>

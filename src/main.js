@@ -1434,6 +1434,22 @@ function bindAppEvents(phoneFrame) {
         break;
       }
 
+      case 'delete-ocr-draft': {
+        const draftId = actionEl.dataset.draftId || state.ui.editingClassId;
+        const fromForm =
+          state.ui.classFormMode === 'edit-import-row' &&
+          getRouterState().currentViewId === '9';
+        const res = repo.dispatch('DELETE_OCR_DRAFT', { draftId });
+        haptics.warning();
+        if (fromForm) {
+          popScreen('4');
+        } else {
+          renderApp();
+        }
+        if (res.toast) showToast(res.toast);
+        break;
+      }
+
       case 'cancel-class-form': {
         if (state.ui.classFormDirty) {
           openOverlay({
@@ -2385,7 +2401,11 @@ async function startOcrScanFlow(pickedPhoto = null) {
 
   if (res.cancelled) return;
   if (res.ok) {
-    repo.dispatch('SET_OCR_DRAFTS', { drafts: res.drafts });
+    repo.dispatch('SET_OCR_DRAFTS', {
+      drafts: res.drafts,
+      truncated: Boolean(res.truncated),
+      warning: res.warning || null
+    });
     pushScreen('4', { swapInPlace: true });
   } else {
     repo.dispatch('SET_UI', {

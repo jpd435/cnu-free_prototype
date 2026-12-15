@@ -16,6 +16,7 @@ import {
   formatDurationLong,
   parseScheduleTitle,
   extractCleanRoomLocation,
+  sanitizeNullableString,
   DAY_WINDOW_START,
   DAY_WINDOW_END,
   getTimeSlotFromTap,
@@ -28,6 +29,8 @@ import {
   isUserCancellation,
   pickTimetablePhoto,
   resolveSupportedOcrMimeType,
+  MAX_RASTER_DIMENSION,
+  RASTER_COMPRESS_THRESHOLD_BYTES,
   PICKER_FOCUS_CANCEL_DELAY_MS,
   UNSUPPORTED_OCR_FILE_ERROR
 } from '../src/native.js';
@@ -40,6 +43,7 @@ import { renderFriendsScreen } from '../src/screens/friends.js';
 import { renderMeScreen } from '../src/screens/me.js';
 import { renderOverlapScreen } from '../src/screens/overlap.js';
 import { renderClassFormScreen } from '../src/screens/my-schedule.js';
+import { renderOcrReviewScreen } from '../src/screens/auth-onboarding.js';
 import { renderOverlapFriendPickerSheet } from '../src/ui/sheet.js';
 import { renderPrivacySharingScreen } from '../src/screens/privacy-sharing.js';
 import { setClockPreset, setClockCustom } from '../src/clock.js';
@@ -48,7 +52,7 @@ import { overlap } from '../src/overlap.js';
 import { validateClassEntry, validateUsername, validateAuthForm, validateGroupName, validateProposalInput, validateShareLinkConfig, validateAccessRuleInput } from '../src/validators.js';
 import { repo, selectFriendsAvailability, generateSecureToken, STORAGE_KEY, THEME_STORAGE_KEY, loadThemeMode } from '../src/store.js';
 import { storageBridge } from '../src/native.js';
-import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase, extractJsonFromGeminiText, rescuePartialClassesFromTruncatedJson, resolveOcrMaxOutputTokens, DEFAULT_OCR_MAX_OUTPUT_TOKENS, normalizeGeminiOcrClasses, parseOcrDayTokens, parseOcrTimeWithMeta, detectOcrConfusable, isNoiseOcrEntry } from '../server.js';
+import { handleApiRequest, handleRequest, initDatabase, resetDatabase, getDatabase, extractJsonFromGeminiText, rescuePartialClassesFromTruncatedJson, resolveOcrMaxOutputTokens, DEFAULT_OCR_MAX_OUTPUT_TOKENS, hasValidOcrFileSignature, normalizeGeminiOcrClasses, parseOcrDayTokens, parseOcrTimeWithMeta, detectOcrConfusable, isNoiseOcrEntry } from '../server.js';
 import { createDatabaseClient, createLocalFileAdapter, normalizePostgresConnectionConfig } from '../db/client.js';
 import { buildSeedRecords, seedDatabaseIfEmpty, hashPassword, hashLegacySha256, verifyPassword } from '../db/init.js';
 import vercelApiHandler from '../api/[...route].js';
@@ -1232,7 +1236,8 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
     it('Part 1 (Gemini Vision OCR) — validates MIME/size/API key, normalizes classes, maps needsReview, and handles 422', async () => {
       resetDatabase();
       const ocrHeaders = { Authorization: `Bearer ${await loginForToken('francis', 'password123')}` };
-      const sampleBase64 = Buffer.from('fake-png-bytes').toString('base64');
+      const sampleBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+      const sampleJpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]).toString('base64');
       const prevKey = process.env.GEMINI_API_KEY;
       const prevModel = process.env.GEMINI_MODEL;
       const origFetch = globalThis.fetch;
@@ -1372,7 +1377,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
           method: 'POST',
           url: '/api/ocr/import',
           headers: ocrHeaders,
-          body: { imageBase64: sampleBase64, mimeType: 'image/jpeg' }
+          body: { imageBase64: sampleJpegBase64, mimeType: 'image/jpeg' }
         });
         await handleApiRequest(emptyReq, emptyRes);
         expect(emptyRes.getStatus()).toBe(422);
@@ -2915,10 +2920,11 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
           })
         });
 
+        const tinyJpegB64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]).toString('base64');
         const okCall = mockReqRes(
           'POST',
           '/api/ocr/import',
-          { mimeType: 'image/jpg', imageBase64: tinyPngB64 },
+          { mimeType: 'image/jpg', imageBase64: tinyJpegB64 },
           authHeader
         );
         await handleApiRequest(okCall.req, okCall.res);
@@ -3281,7 +3287,7 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(serverSrc).toContain('AbortSignal.timeout(50000)');
       expect(serverSrc).toContain('/^gemini-2\\.5-flash/i.test(model)');
       expect(apiSrc).toContain('export const maxDuration = 60');
-      expect(nativeSrc).toContain('MAX_RASTER_DIMENSION = 1280');
+      expect(nativeSrc).toContain('MAX_RASTER_DIMENSION = 1920');
     });
   });
 
@@ -4010,6 +4016,153 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
         if (prevMaxOut === undefined) delete process.env.OCR_MAX_OUTPUT_TOKENS;
         else process.env.OCR_MAX_OUTPUT_TOKENS = prevMaxOut;
       }
+    });
+
+    it('parses "sa" Saturday tokens, scrubs literal null/n/a strings, verifies magic bytes, preserves crisp raster thresholds, and supports Screen 4 truncation banner + draft deletion', async () => {
+      // 1. "sa" / "Sa" Saturday parsing (standalone, spaced, and compound)
+      expect(parseOcrDayTokens('sa')).toEqual([5]);
+      expect(parseOcrDayTokens('Sa')).toEqual([5]);
+      expect(parseOcrDayTokens('M Sa')).toEqual([0, 5]);
+      expect(parseOcrDayTokens('MWFSa')).toEqual([0, 2, 4, 5]);
+      expect(parseOcrDayTokens('TThSa')).toEqual([1, 3, 5]);
+
+      // 2. Literal null / undefined / none / n/a / na scrubbing
+      expect(sanitizeNullableString('null')).toBe('');
+      expect(sanitizeNullableString('NULL')).toBe('');
+      expect(sanitizeNullableString('undefined')).toBe('');
+      expect(sanitizeNullableString('None')).toBe('');
+      expect(sanitizeNullableString('N/A')).toBe('');
+      expect(sanitizeNullableString('na')).toBe('');
+      expect(sanitizeNullableString('D414')).toBe('D414');
+      expect(extractCleanRoomLocation('null')).toBe('');
+      expect(extractCleanRoomLocation('Room: N/A')).toBe('');
+      expect(extractCleanRoomLocation('Section: 3A, Room: none, Teacher: Cruz')).toBe('');
+
+      const scrubbed = normalizeGeminiOcrClasses([
+        {
+          title: 'ITEC307',
+          detail: 'N/A',
+          room: 'null',
+          section: 'undefined',
+          instructor: 'none',
+          flagReason: 'null',
+          days: ['M Sa'],
+          startTime: '9:00 AM',
+          endTime: '10:30 AM',
+          needsReview: false
+        }
+      ]);
+      expect(scrubbed).toHaveLength(1);
+      expect(scrubbed[0].days).toEqual([0, 5]);
+      expect(scrubbed[0].detail).toBe('');
+      expect(scrubbed[0].room).toBe('');
+      expect(scrubbed[0].section).toBeNull();
+      expect(scrubbed[0].instructor).toBeNull();
+      expect(scrubbed[0].flagReason).toBeNull();
+
+      // 3. Magic-byte signature verification for JPEG, PNG, WebP, HEIC/HEIF, PDF
+      const jpegBuf = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+      const pngBuf = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const webpBuf = Buffer.from('RIFF\x24\x00\x00\x00WEBP', 'binary');
+      const heicBuf = Buffer.from('\x00\x00\x00\x18ftypheic', 'binary');
+      const pdfBuf = Buffer.from('%PDF-1.7\n', 'ascii');
+      const spoofBuf = Buffer.from('not-actually-a-png-file', 'utf8');
+
+      expect(hasValidOcrFileSignature(jpegBuf, 'image/jpeg')).toBe(true);
+      expect(hasValidOcrFileSignature(pngBuf, 'image/png')).toBe(true);
+      expect(hasValidOcrFileSignature(webpBuf, 'image/webp')).toBe(true);
+      expect(hasValidOcrFileSignature(heicBuf, 'image/heic')).toBe(true);
+      expect(hasValidOcrFileSignature(pdfBuf, 'application/pdf')).toBe(true);
+      expect(hasValidOcrFileSignature(spoofBuf, 'image/png')).toBe(false);
+      expect(hasValidOcrFileSignature(pngBuf, 'image/jpeg')).toBe(false);
+      expect(hasValidOcrFileSignature(spoofBuf, 'application/pdf')).toBe(false);
+
+      // Server endpoint rejects spoofed bytes with 400 OCR_INVALID_SIGNATURE before calling Gemini
+      await resetDatabase();
+      const mockReqRes = (method, url, body = null, extraHeaders = {}) => {
+        const rawBody = body ? JSON.stringify(body) : '';
+        const req = {
+          method,
+          url,
+          headers: { host: 'localhost:3000', ...extraHeaders },
+          on(ev, cb) {
+            if (ev === 'data' && rawBody) cb(Buffer.from(rawBody, 'utf8'));
+            if (ev === 'end') cb();
+          }
+        };
+        let statusCode = 200;
+        let payload = null;
+        const res = {
+          writeHead: (code) => { statusCode = code; },
+          end: (str) => { try { payload = JSON.parse(str); } catch { payload = str; } },
+          getStatus: () => statusCode,
+          getBody: () => payload
+        };
+        return { req, res };
+      };
+
+      const reg = mockReqRes('POST', '/api/auth/register', {
+        firstName: 'Magic',
+        username: `magic_${Date.now().toString(36)}`,
+        password: 'Password123!'
+      });
+      await handleApiRequest(reg.req, reg.res);
+      const authHeader = { authorization: `Bearer ${reg.res.getBody().token}` };
+
+      const origFetch = globalThis.fetch;
+      const prevKey = process.env.GEMINI_API_KEY;
+      let fetchCalled = false;
+      try {
+        process.env.GEMINI_API_KEY = 'test-magic-key';
+        globalThis.fetch = async () => {
+          fetchCalled = true;
+          return { ok: true, status: 200, json: async () => ({}) };
+        };
+        const spoofCall = mockReqRes(
+          'POST',
+          '/api/ocr/import',
+          { mimeType: 'image/png', imageBase64: spoofBuf.toString('base64') },
+          authHeader
+        );
+        await handleApiRequest(spoofCall.req, spoofCall.res);
+        expect(spoofCall.res.getStatus()).toBe(400);
+        expect(spoofCall.res.getBody().code).toBe('OCR_INVALID_SIGNATURE');
+        expect(fetchCalled).toBe(false);
+      } finally {
+        globalThis.fetch = origFetch;
+        if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+        else process.env.GEMINI_API_KEY = prevKey;
+      }
+
+      // 4. Crisp dense-screenshot thresholds preserved
+      expect(MAX_RASTER_DIMENSION).toBeGreaterThanOrEqual(1800);
+      expect(RASTER_COMPRESS_THRESHOLD_BYTES).toBeGreaterThanOrEqual(900 * 1024);
+
+      // 5. Screen 4 truncation warning banner + per-row DELETE_OCR_DRAFT removal
+      repo.dispatch('SET_OCR_DRAFTS', {
+        drafts: [
+          { id: 'd1', title: 'ITEC307', short: 'ITEC307', detail: 'D414', days: [0, 2], start: 540, end: 630, flag: null },
+          { id: 'd2', title: 'DUP_NOISE', short: 'DUP_NOISE', detail: '', days: [4], start: 600, end: 660, flag: 'check_time' }
+        ],
+        truncated: true,
+        warning: 'This timetable was very dense and hit the scan output limit.'
+      });
+      const reviewBefore = renderOcrReviewScreen(repo.getState());
+      expect(reviewBefore).toContain('data-bind="ocr-truncation-warning"');
+      expect(reviewBefore).toContain('Partial timetable scan');
+      expect(reviewBefore).toContain('hit the scan output limit');
+      expect(reviewBefore).toContain('data-action="delete-ocr-draft"');
+
+      // Screen 9 in edit-import-row mode also exposes "Remove from import"
+      repo.dispatch('OPEN_CLASS_FORM', { mode: 'edit-import-row', draftId: 'd2', returnTo: '4' });
+      const editDraftHtml = renderClassFormScreen(repo.getState());
+      expect(editDraftHtml).toContain('Remove from import');
+      expect(editDraftHtml).toContain('data-action="delete-ocr-draft"');
+
+      const delRes = repo.dispatch('DELETE_OCR_DRAFT', { draftId: 'd2' });
+      expect(delRes.ok).toBe(true);
+      expect(delRes.remainingCount).toBe(1);
+      expect(repo.getState().ocrDrafts.map((d) => d.id)).toEqual(['d1']);
     });
   });
 });

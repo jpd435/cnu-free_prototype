@@ -5,7 +5,7 @@
  *   with ITMC314 (Fri 8:00 – 11:00 AM) flagged "Check time".
  */
 
-import { parseScheduleTitle, extractCleanRoomLocation } from './time.js';
+import { parseScheduleTitle, extractCleanRoomLocation, sanitizeNullableString } from './time.js';
 
 export const OCR_SCAN_DELAY_MS = 2200;
 
@@ -116,14 +116,14 @@ function normalizeClientOcrDrafts(rawList = []) {
   return rawList
     .filter((item) => item && typeof item === 'object' && String(item.title || item.short || item.subjectCode || '').trim())
     .map((item, idx) => {
-      const subjectCode = String(item.subjectCode || item.code || '').trim();
-      const rawTitle = String(item.title || item.short || subjectCode || '').trim();
+      const subjectCode = sanitizeNullableString(item.subjectCode || item.code || '');
+      const rawTitle = sanitizeNullableString(item.title || item.short || subjectCode || '');
       const parsed = parseScheduleTitle(rawTitle);
       const cleanRoom =
         extractCleanRoomLocation(item.detail ?? '', item.room ?? '') ||
         extractCleanRoomLocation(parsed.detail ?? '');
       const detail = cleanRoom;
-      const short = String(item.short || parsed.short || subjectCode || rawTitle).trim();
+      const short = sanitizeNullableString(item.short || parsed.short || subjectCode || rawTitle);
       const days = Array.isArray(item.days)
         ? item.days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
         : typeof item.day === 'number'
@@ -159,10 +159,10 @@ function normalizeClientOcrDrafts(rawList = []) {
         isTba: Boolean(item.isTba),
         invalidRequired,
         repeat: item.repeat || 'weekly',
-        notes: item.notes || '',
+        notes: sanitizeNullableString(item.notes),
         needsReview,
         flag: item.flag || (needsReview ? 'check_time' : null),
-        flagReason: item.flagReason || (needsReview ? 'Confirm detected day, time, or class details' : null)
+        flagReason: sanitizeNullableString(item.flagReason) || (needsReview ? 'Confirm detected day, time, or class details' : null)
       };
     });
 }

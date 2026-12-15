@@ -372,10 +372,10 @@ export function resolveSupportedOcrMimeType(rawType, filename = '') {
   return null;
 }
 
-export const MAX_RASTER_DIMENSION = 1280;
-export const RASTER_COMPRESS_THRESHOLD_BYTES = 250 * 1024;
+export const MAX_RASTER_DIMENSION = 1920;
+export const RASTER_COMPRESS_THRESHOLD_BYTES = 900 * 1024;
 
-export function compressRasterDataUrlInBrowser(dataUrl, mimeType, { maxDimension = MAX_RASTER_DIMENSION, quality = 0.8 } = {}) {
+export function compressRasterDataUrlInBrowser(dataUrl, mimeType, { maxDimension = MAX_RASTER_DIMENSION, quality = 0.85 } = {}) {
   if (
     typeof document === 'undefined' ||
     typeof Image === 'undefined' ||
@@ -421,7 +421,7 @@ export function compressRasterDataUrlInBrowser(dataUrl, mimeType, { maxDimension
 
         let result = renderToJpeg(maxDimension, quality);
         if (result && result.fileSize > MAX_OCR_FILE_BYTES) {
-          const smaller = renderToJpeg(Math.min(maxDimension, 1024), 0.65);
+          const smaller = renderToJpeg(Math.min(maxDimension, 1280), 0.72);
           if (smaller && smaller.fileSize < result.fileSize) {
             result = smaller;
           }

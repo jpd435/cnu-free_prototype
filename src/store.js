@@ -3675,12 +3675,36 @@ export const repo = {
       case 'RESET_OCR_DRAFTS': {
         _state.ocrDrafts = _state.dataMode === 'production' ? [] : createDefaultOcrDrafts();
         _state.ui.ocrError = null;
+        _state.ui.ocrTruncated = false;
+        _state.ui.ocrWarning = null;
         break;
       }
 
       case 'SET_OCR_DRAFTS': {
         _state.ocrDrafts = Array.isArray(payload.drafts) ? cloneState(payload.drafts) : [];
         _state.ui.ocrError = null;
+        _state.ui.ocrTruncated = Boolean(payload.truncated);
+        _state.ui.ocrWarning = payload.warning ? String(payload.warning) : null;
+        break;
+      }
+
+      case 'DELETE_OCR_DRAFT': {
+        const targetId = payload?.draftId || _state.ui.editingClassId;
+        const beforeCount = (_state.ocrDrafts || []).length;
+        const removed = (_state.ocrDrafts || []).find((d) => d.id === targetId) || null;
+        _state.ocrDrafts = (_state.ocrDrafts || []).filter((d) => d.id !== targetId);
+        if (_state.ui.editingClassId === targetId) {
+          _state.ui.editingClassId = null;
+          _state.ui.classFormDirty = false;
+        }
+        const removedLabel = removed ? removed.short || removed.title || 'row' : 'row';
+        result = {
+          ok: _state.ocrDrafts.length < beforeCount,
+          removedId: targetId || null,
+          remainingCount: _state.ocrDrafts.length,
+          returnTo: '4',
+          toast: _state.ocrDrafts.length < beforeCount ? `Removed ${removedLabel}` : null
+        };
         break;
       }
 

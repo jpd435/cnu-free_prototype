@@ -509,6 +509,11 @@ export function renderOcrReviewScreen(state) {
   const previewDays = hasSunday ? [0, 1, 2, 3, 4, 5, 6] : [0, 1, 2, 3, 4, 5];
   const totalSpan = DAY_WINDOW_END - DAY_WINDOW_START;
   const pdfBadge = renderPdfFileBadge(state?.ui?.importedTimetablePhoto);
+  const truncationWarning =
+    state?.ui?.ocrWarning ||
+    (state?.ui?.ocrTruncated
+      ? 'This timetable was very dense and hit the scan output limit. Review the detected classes and add any missing rows manually.'
+      : '');
 
   return `
     <div class="screen-scroll no-nav" data-screen-id="4">
@@ -528,6 +533,21 @@ export function renderOcrReviewScreen(state) {
 
       <div class="stack-gap">
         ${pdfBadge ? `<div class="screen-gutter">${pdfBadge}</div>` : ''}
+        ${
+          truncationWarning
+            ? `
+              <div
+                class="card card-pad"
+                style="background:var(--amber-soft); border:1.5px solid var(--amber); padding:12px 14px;"
+                role="status"
+                data-bind="ocr-truncation-warning"
+              >
+                <div class="row-title" style="color:var(--amber-text); font-size:13px;">Partial timetable scan</div>
+                <div class="row-sub" style="color:var(--amber-text); margin-top:2px;">${escapeHtml(truncationWarning)}</div>
+              </div>
+            `
+            : ''
+        }
         ${
           review.overlaps.length > 0 || review.duplicates.length > 0
             ? `
@@ -601,38 +621,60 @@ export function renderOcrReviewScreen(state) {
 
               if (isFlagged) {
                 return `
-                  <button
-                    type="button"
+                  <div
                     class="row"
-                    style="width:100%; background:var(--amber-soft); margin:4px 0; padding:12px 10px; border-radius:14px; border:1.5px solid var(--amber); text-align:left; cursor:pointer;"
-                    data-action="edit-ocr-draft-row"
-                    data-draft-id="${escapeHtml(d.id)}"
+                    style="background:var(--amber-soft); margin:4px 0; padding:6px 6px 6px 10px; border-radius:14px; border:1.5px solid var(--amber); gap:6px;"
+                    data-ocr-row-id="${escapeHtml(d.id)}"
                   >
-                    <div class="row-body">
-                      <div class="row-title clamp-2" style="color:var(--amber-text);">${escapeHtml(d.short || d.title)}</div>
-                      <div class="row-sub" style="color:var(--amber-text);">${escapeHtml(daysStr)} · ${escapeHtml(timeStr)}? · ${escapeHtml(reasonText)}</div>
-                    </div>
-                    <span class="pill-amber">Check</span>
-                  </button>
+                    <button
+                      type="button"
+                      style="flex:1; min-width:0; min-height:44px; display:flex; align-items:center; gap:8px; background:none; border:none; padding:4px 0; text-align:left; cursor:pointer;"
+                      data-action="edit-ocr-draft-row"
+                      data-draft-id="${escapeHtml(d.id)}"
+                    >
+                      <div class="row-body">
+                        <div class="row-title clamp-2" style="color:var(--amber-text);">${escapeHtml(d.short || d.title)}</div>
+                        <div class="row-sub" style="color:var(--amber-text);">${escapeHtml(daysStr)} · ${escapeHtml(timeStr)}? · ${escapeHtml(reasonText)}</div>
+                      </div>
+                      <span class="pill-amber" style="flex-shrink:0;">Check</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      style="width:44px; height:44px; background:transparent; box-shadow:none; color:var(--amber-text); flex-shrink:0;"
+                      aria-label="Remove ${escapeHtml(d.short || d.title)}"
+                      data-action="delete-ocr-draft"
+                      data-draft-id="${escapeHtml(d.id)}"
+                    >${ICONS.trash}</button>
+                  </div>
                 `;
               }
 
               return `
-                <button
-                  type="button"
-                  class="row"
-                  style="width:100%; background:none; border:none; text-align:left; cursor:pointer;"
-                  data-action="edit-ocr-draft-row"
-                  data-draft-id="${escapeHtml(d.id)}"
-                >
-                  <div class="row-body">
-                    <div class="row-title clamp-2">${escapeHtml(d.short || d.title)}</div>
-                    <div class="row-sub">${escapeHtml(daysStr)} · ${escapeHtml(timeStr)}${
-                      d.detail ? ` · ${escapeHtml(d.detail)}` : d.room ? ` · ${escapeHtml(d.room)}` : ''
-                    }</div>
-                  </div>
-                  <span style="color:var(--free-outline);">${ICONS.check}</span>
-                </button>
+                <div class="row" style="gap:6px; padding:6px 0;" data-ocr-row-id="${escapeHtml(d.id)}">
+                  <button
+                    type="button"
+                    style="flex:1; min-width:0; min-height:44px; display:flex; align-items:center; gap:8px; background:none; border:none; padding:4px 0; text-align:left; cursor:pointer;"
+                    data-action="edit-ocr-draft-row"
+                    data-draft-id="${escapeHtml(d.id)}"
+                  >
+                    <div class="row-body">
+                      <div class="row-title clamp-2">${escapeHtml(d.short || d.title)}</div>
+                      <div class="row-sub">${escapeHtml(daysStr)} · ${escapeHtml(timeStr)}${
+                        d.detail ? ` · ${escapeHtml(d.detail)}` : d.room ? ` · ${escapeHtml(d.room)}` : ''
+                      }</div>
+                    </div>
+                    <span style="color:var(--free-outline); flex-shrink:0;">${ICONS.check}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    style="width:44px; height:44px; background:transparent; box-shadow:none; color:var(--muted); flex-shrink:0;"
+                    aria-label="Remove ${escapeHtml(d.short || d.title)}"
+                    data-action="delete-ocr-draft"
+                    data-draft-id="${escapeHtml(d.id)}"
+                  >${ICONS.trash}</button>
+                </div>
               `;
             })
             .join('')}

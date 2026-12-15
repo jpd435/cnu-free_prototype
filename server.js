@@ -15,7 +15,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { avatarClassFromName } from './src/seed.js';
-import { parseScheduleTitle, extractCleanRoomLocation } from './src/time.js';
+import { parseScheduleTitle, extractCleanRoomLocation, sanitizeNullableString } from './src/time.js';
+export { sanitizeNullableString };
 import { hashPassword, verifyPassword } from './db/init.js';
 import { getDbClient } from './db/client.js';
 
@@ -223,9 +224,54 @@ const OCR_DAY_MAP = {
   wed: 2, wednesday: 2, w: 2,
   thu: 3, thur: 3, thurs: 3, thursday: 3, th: 3, r: 3,
   fri: 4, friday: 4, f: 4,
-  sat: 5, saturday: 5, s: 5,
+  sat: 5, saturday: 5, sa: 5, s: 5,
   sun: 6, sunday: 6, su: 6
 };
+
+const HEIC_FTYP_BRANDS = new Set([
+  'heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1', 'heif', 'avic'
+]);
+
+export function hasValidOcrFileSignature(buffer, mimeType) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return false;
+  const mime = String(mimeType || '').trim().toLowerCase();
+
+  if (mime === 'image/jpeg' || mime === 'image/jpg') {
+    return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mime === 'image/png') {
+    return (
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+    );
+  }
+  if (mime === 'image/webp') {
+    return (
+      buffer.length >= 12 &&
+      buffer.toString('ascii', 0, 4) === 'RIFF' &&
+      buffer.toString('ascii', 8, 12) === 'WEBP'
+    );
+  }
+  if (mime === 'image/heic' || mime === 'image/heif') {
+    if (buffer.length < 12) return false;
+    if (buffer.toString('ascii', 4, 8) !== 'ftyp') return false;
+    const brand = buffer.toString('ascii', 8, 12).toLowerCase();
+    return HEIC_FTYP_BRANDS.has(brand) || /^[a-z0-9 ]{4}$/.test(brand);
+  }
+  if (mime === 'application/pdf') {
+    if (buffer.length < 5) return false;
+    const head = buffer.subarray(0, Math.min(buffer.length, 16)).toString('ascii');
+    return head.includes('%PDF-');
+  }
+  return false;
+}
 
 const OCR_NOISE_PATTERNS = [
   /^(break|lunch|lunch\s+break|recess|vacant|free|no\s+class|none|n\/a|-+)$/i,
@@ -277,14 +323,17 @@ export function parseOcrDayTokens(val) {
     return parts.flatMap((p) => parseOcrDayTokens(p));
   }
 
-  // Compound letter codes: MW, TW, MWF, TTH, MTWTHF, MTWTHFS, etc.
+  // Compound letter codes: MW, TW, MWF, TTH, MTWTHF, MTWTHFS, MWFSa, TThSa, etc.
   const upper = raw.toUpperCase();
-  if (/^[MTWHFSU]+$/.test(upper)) {
+  if (/^[MTWHFSUA]+$/.test(upper)) {
     const out = [];
     let i = 0;
     while (i < upper.length) {
       if (upper.startsWith('TH', i)) {
         out.push(3);
+        i += 2;
+      } else if (upper.startsWith('SA', i)) {
+        out.push(5);
         i += 2;
       } else if (upper.startsWith('SU', i)) {
         out.push(6);
@@ -540,13 +589,15 @@ export function normalizeGeminiOcrClasses(rawList) {
 
   for (const item of rawList) {
     if (!item || typeof item !== 'object') continue;
-    const subjectCode = String(item.subjectCode || item.code || '').trim();
-    const rawTitle = String(item.title || subjectCode || '').trim();
+    const subjectCode = sanitizeNullableString(item.subjectCode || item.code || '');
+    const rawTitle = sanitizeNullableString(item.title || subjectCode || '');
     if (!rawTitle && !subjectCode) continue;
     if (isNoiseOcrEntry(subjectCode, rawTitle)) continue;
 
-    const startMeta = parseOcrTimeWithMeta(item.startTime ?? item.start);
-    const endMeta = parseOcrTimeWithMeta(item.endTime ?? item.end);
+    const rawStartVal = typeof item.startTime === 'string' ? sanitizeNullableString(item.startTime) : (item.startTime ?? item.start);
+    const rawEndVal = typeof item.endTime === 'string' ? sanitizeNullableString(item.endTime) : (item.endTime ?? item.end);
+    const startMeta = parseOcrTimeWithMeta(rawStartVal);
+    const endMeta = parseOcrTimeWithMeta(rawEndVal);
     const start = startMeta.minutes;
     const end = endMeta.minutes;
 
@@ -560,7 +611,8 @@ export function normalizeGeminiOcrClasses(rawList) {
     ).sort((a, b) => a - b);
 
     const reasons = [];
-    if (item.flagReason) reasons.push(String(item.flagReason).trim());
+    const cleanFlagReason = sanitizeNullableString(item.flagReason);
+    if (cleanFlagReason) reasons.push(cleanFlagReason);
 
     const isTba = startMeta.isTba || endMeta.isTba;
     if (isTba) reasons.push('Time is TBA — enter class time before saving');
@@ -606,11 +658,11 @@ export function normalizeGeminiOcrClasses(rawList) {
     }
 
     const parsed = parseScheduleTitle(rawTitle);
-    const section = String(item.section || '').trim() || null;
-    const rawRoom = String(item.room || '').trim();
-    const instructor = String(item.instructor || '').trim() || null;
-    const meetingType = String(item.meetingType || '').trim() || null;
-    const rawDetail = String(item.detail ?? '').trim();
+    const section = sanitizeNullableString(item.section) || null;
+    const rawRoom = sanitizeNullableString(item.room);
+    const instructor = sanitizeNullableString(item.instructor) || null;
+    const meetingType = sanitizeNullableString(item.meetingType) || null;
+    const rawDetail = sanitizeNullableString(item.detail);
     const cleanRoom =
       extractCleanRoomLocation(rawDetail, rawRoom) ||
       extractCleanRoomLocation(parsed.detail || '');
@@ -1477,7 +1529,8 @@ export async function handleApiRequest(req, res) {
       });
     }
 
-    const decodedSize = Buffer.from(cleanedBase64, 'base64').length;
+    const decodedBuf = Buffer.from(cleanedBase64, 'base64');
+    const decodedSize = decodedBuf.length;
     if (decodedSize === 0) {
       return sendJson(res, 400, {
         ok: false,
@@ -1490,6 +1543,14 @@ export async function handleApiRequest(req, res) {
         ok: false,
         code: 'OCR_FILE_TOO_LARGE',
         error: 'File exceeds the 10 MB maximum size.'
+      });
+    }
+    if (!hasValidOcrFileSignature(decodedBuf, rawMime)) {
+      return sendJson(res, 400, {
+        ok: false,
+        code: 'OCR_INVALID_SIGNATURE',
+        error:
+          'Uploaded file does not match its declared image or PDF format. Upload a valid PNG, JPG, WebP, HEIC, or PDF timetable.'
       });
     }
 

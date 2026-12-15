@@ -300,23 +300,39 @@ export function parseScheduleTitle(rawTitle) {
 }
 
 /**
+ * Strips literal placeholder/null-like strings ("null", "undefined", "none",
+ * "n/a", "na", dashes) returned by OCR models, returning '' when empty.
+ */
+export function sanitizeNullableString(value) {
+  if (value === null || value === undefined) return '';
+  const str = String(value).replace(/\s+/g, ' ').trim();
+  if (!str) return '';
+  if (/^(?:null|undefined|none|n\/a|na|-+|—+|nil)$/i.test(str)) {
+    return '';
+  }
+  return str;
+}
+
+/**
  * Extracts ONLY the room/location string from raw OCR or schedule metadata,
  * stripping non-location key-value dumps like "Section: ...", "Teacher: ...",
  * "Instructor: ...", "Units: ...", or "Type: ...".
  */
 export function extractCleanRoomLocation(rawValue = '', explicitRoom = '') {
   const cleanPiece = (val) =>
-    String(val ?? '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .replace(/^[,;|·•\-–—:\s]+|[,;|·•\-–—:\s]+$/g, '')
-      .trim();
+    sanitizeNullableString(
+      String(val ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/^[,;|·•\-–—:\s]+|[,;|·•\-–—:\s]+$/g, '')
+        .trim()
+    );
 
   const ROOM_KEY_RE = /^(?:room|rm\.?|location|loc\.?|bldg\.?|building|venue|hall|lab(?:oratory)?)\s*[:\-]\s*(.+)$/i;
   const NON_ROOM_KEY_RE = /^(?:section|sec\.?|block|teacher|instructor|faculty|prof\.?|professor|lecturer|adviser|advisor|units?|credits?|meeting\s*type|type|mode|sched(?:ule)?|time|days?|subject|course|code|class)\s*[:\-]/i;
 
   const parseCandidate = (input) => {
-    const raw = String(input ?? '').replace(/\s+/g, ' ').trim();
+    const raw = sanitizeNullableString(input);
     if (!raw) return '';
 
     // Split on common metadata delimiters (commas, semicolons, pipes, middle dots, newlines)
@@ -327,15 +343,17 @@ export function extractCleanRoomLocation(rawValue = '', explicitRoom = '') {
 
     // 1. Prefer an explicitly labeled Room/Location segment (e.g., "Room: D414")
     const labeledRooms = [];
+    let sawRoomLabel = false;
     for (const seg of segments) {
       const m = seg.match(ROOM_KEY_RE);
       if (m && m[1]) {
+        sawRoomLabel = true;
         const cleaned = cleanPiece(m[1]);
         if (cleaned) labeledRooms.push(cleaned);
       }
     }
-    if (labeledRooms.length > 0) {
-      return labeledRooms[0];
+    if (sawRoomLabel) {
+      return labeledRooms[0] || '';
     }
 
     // 2. Also handle inline unseparated "Section: BSIT-3A Room: D414 Teacher: Cruz"
