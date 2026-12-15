@@ -89,7 +89,7 @@ export function renderFriendsScreen(state, forcedViewState = null) {
           incomingCount > 0
             ? `
               <div class="card card-pad row incoming-requests-banner" style="padding:12px 14px;">
-                <div class="avatar avatar-sm av-mint" style="color:#073D22;">${incomingCount}</div>
+                <div class="avatar avatar-sm av-mint" style="color:var(--free-bright-text);">${incomingCount}</div>
                 <div class="row-body">
                   <div class="row-title incoming-requests-title">${incomingCount} friend ${incomingCount === 1 ? 'request' : 'requests'}</div>
                   <div class="row-sub incoming-requests-sub">
@@ -198,7 +198,7 @@ function renderFriendRow(friend, st) {
   let rightControl = '';
 
   if (isPrivate) {
-    subLine = `<span style="display:inline-flex; align-items:center; gap:4px; color:#5C3A00;"><span style="display:inline-flex; transform:scale(0.8);">${ICONS.lock}</span> Schedule is private</span>`;
+    subLine = `<span style="display:inline-flex; align-items:center; gap:4px; color:var(--amber-text);"><span style="display:inline-flex; transform:scale(0.8);">${ICONS.lock}</span> Schedule is private</span>`;
     rightControl = `
       <button
         type="button"
@@ -273,7 +273,7 @@ function renderFriendsEmptyState(state) {
           incomingCount > 0
             ? `
               <div class="card card-pad row incoming-requests-banner" style="padding:12px 14px;">
-                <div class="avatar avatar-sm av-mint" style="color:#073D22;">${incomingCount}</div>
+                <div class="avatar avatar-sm av-mint" style="color:var(--free-bright-text);">${incomingCount}</div>
                 <div class="row-body">
                   <div class="row-title incoming-requests-title">${incomingCount} friend ${incomingCount === 1 ? 'request' : 'requests'}</div>
                   <div class="row-sub incoming-requests-sub">

@@ -93,10 +93,10 @@ function renderNotificationItem(n, state) {
         <div class="row" style="padding:0 0 10px; border:none;">
           ${renderAvatar({ initials: n.initials, avatarClass: n.avatarClass })}
           <div class="row-body">
-            <div class="row-title">${escapeHtml(n.name)} <span style="font-weight:500; color:#5A6862;">sent a friend request</span></div>
-            <div class="row-sub">@${escapeHtml(n.username)} · ${escapeHtml(n.detail || '3 mutual friends')} · ${escapeHtml(n.relativeTime)}</div>
+            <div class="row-title">${escapeHtml(n.name)} <span style="font-weight:500; color:var(--muted);">sent a friend request</span></div>
+            <div class="row-sub">@${escapeHtml(n.username)} · ${escapeHtml(n.detail || 'Friend request')} · ${escapeHtml(n.relativeTime)}</div>
           </div>
-          ${n.unread ? `<span style="width:8px; height:8px; border-radius:50%; background:#1FB86B; flex-shrink:0;" aria-label="Unread"></span>` : ''}
+          ${n.unread ? `<span style="width:8px; height:8px; border-radius:9999px; background:var(--free-outline); flex-shrink:0;" aria-label="Unread"></span>` : ''}
           <button
             type="button"
             class="icon-btn"
@@ -116,8 +116,8 @@ function renderNotificationItem(n, state) {
           >Accept</button>
           <button
             type="button"
-            class="btn-secondary"
-            style="min-height:44px; font-size:13px; background:#E8ECEA; border-radius:999px;"
+            class="btn-secondary btn-subtle-fill"
+            style="min-height:44px; font-size:13px;"
             data-action="decline-friend-request"
             data-person-id="${escapeHtml(n.personId)}"
           >Decline</button>
@@ -143,13 +143,13 @@ function renderNotificationItem(n, state) {
       <div class="row-body">
         <div class="row-title">
           ${escapeHtml(n.name)}
-          <span style="font-weight:500; color:#5A6862;">
+          <span style="font-weight:500; color:var(--muted);">
             ${escapeHtml(actionPhrase)}
           </span>
         </div>
         <div class="row-sub">${escapeHtml(n.detail || '')} · ${escapeHtml(n.relativeTime)}</div>
       </div>
-      ${n.unread ? `<span style="width:8px; height:8px; border-radius:50%; background:#1FB86B; flex-shrink:0;" aria-label="Unread"></span>` : ''}
+      ${n.unread ? `<span style="width:8px; height:8px; border-radius:9999px; background:var(--free-outline); flex-shrink:0;" aria-label="Unread"></span>` : ''}
       ${
         !isPriv
           ? `
@@ -181,7 +181,7 @@ function renderYesterdayRow(n, state) {
       <div class="row-body">
         <div class="row-title">
           ${escapeHtml(n.name)}
-          <span style="font-weight:500; color:#5A6862;">${escapeHtml(actionPhrase)}</span>
+          <span style="font-weight:500; color:var(--muted);">${escapeHtml(actionPhrase)}</span>
         </div>
         <div class="row-sub">${escapeHtml(n.detail || '')}</div>
       </div>

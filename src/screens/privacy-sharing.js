@@ -318,8 +318,8 @@ export function renderSelectedFriendsPickerScreen(state) {
       </div>
 
       <div class="stack-gap">
-        <div class="search-wrap">
-          <span class="search-icon">${ICONS.search}</span>
+        <div class="search-wrap" style="padding:0 16px;">
+          <span class="search-icon" style="left:30px;">${ICONS.search}</span>
           <input
             type="text"
             class="search-input"
@@ -406,7 +406,9 @@ export function renderSelectedFriendsPickerScreen(state) {
             .join('')}
         </div>
 
-        <button type="button" class="btn-primary" data-action="done-selected-friends">Done</button>
+        <div class="screen-gutter">
+          <button type="button" class="btn-primary" data-action="done-selected-friends">Done</button>
+        </div>
       </div>
     </div>
   `;
@@ -442,7 +444,7 @@ export function renderPublicShareScreen(state) {
       <!-- Top Brand Bar -->
       <div class="top-bar" style="padding-top:14px;">
         <div style="display:flex; align-items:center; gap:8px;">
-          <div style="width:28px; height:28px; border-radius:8px; background:#0B1B16; display:flex; align-items:center; justify-content:center;">
+          <div style="width:28px; height:28px; border-radius:8px; background:var(--brand-mark-bg); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
             ${ICONS.brandMark}
           </div>
           <span style="font-family:var(--font-display); font-weight:800; font-size:15px;">cnu free</span>
@@ -511,46 +513,48 @@ function renderActivePublicShareBody(state, link, dayIndex, currentNow, userSt) 
     : getEntriesForDay(ownerPerson, dayIndex);
   const freeIntervals = computeFreeIntervals({ entries }, dayIndex, canvasStart, canvasEnd);
 
+  const scopeLabel = showFull ? 'Class names visible' : 'Class details hidden';
+  const isInvite = Boolean(link?.isInviteProfile);
+  const ownerDisplayName = ownerPerson.firstName || ownerPerson.name || 'Friend';
+
   return `
-    <div class="card card-pad">
-      <div class="row" style="padding:0 0 12px; border-bottom:1px solid var(--divider);">
+    <div class="card card-pad shared-profile-card">
+      <div class="shared-profile-top">
         ${renderAvatar({ initials: ownerPerson.initials || ownerPerson.name?.slice(0, 2).toUpperCase() || 'FR', avatarClass: ownerPerson.avatarClass || 'av-ink', size: 'lg' })}
         <div class="row-body">
-          <div class="eyebrow">SHARED SCHEDULE · ${
-            showFull ? 'FULL SCHEDULE' : link.audience === 'specific_hours' ? 'SPECIFIC HOURS' : 'FREE OR BUSY ONLY'
+          <div class="shared-profile-eyebrow">${escapeHtml(isInvite ? 'INVITE LINK' : 'SHARED SCHEDULE')}</div>
+          <h1 class="shared-profile-name">${escapeHtml(ownerDisplayName)}'s day</h1>
+          <div class="row-sub clamp-1">@${escapeHtml(ownerPerson.username || ownerPerson.id)}${
+            link.expiresLabel ? ` · Expires ${escapeHtml(link.expiresLabel)}` : ''
           }</div>
-          <h1 style="font-family:var(--font-display); font-size:22px; font-weight:800; margin:2px 0;">${escapeHtml(ownerPerson.firstName || ownerPerson.name)}'s day</h1>
-          <div class="row-sub">@${escapeHtml(ownerPerson.username || ownerPerson.id)} · Link expires ${escapeHtml(link.expiresLabel || 'Nov 3')}</div>
         </div>
       </div>
-      <div style="display:flex; justify-content:space-between; align-items:center; padding-top:12px;">
+
+      <div class="shared-profile-meta-row">
         <span class="${userSt.state === 'free' ? 'pill-free-soft' : 'pill-busy'}">
           ${
             userSt.state === 'free'
-              ? `Free now · ${userSt.untilFormatted ? `Until ${escapeHtml(userSt.untilFormatted)}` : 'Rest of the day'}`
-              : `Busy · Until ${escapeHtml(userSt.untilFormatted || '12:00 PM')}`
+              ? `Free now · ${userSt.untilFormatted ? `Until ${escapeHtml(userSt.untilFormatted)}` : 'Rest of day'}`
+              : `Busy · Until ${escapeHtml(userSt.untilFormatted || 'later')}`
           }
         </span>
-        <span style="font-size:12px; color:var(--muted); font-weight:700;">
-          ${showFull ? 'Class names visible' : 'Class details hidden'}
-        </span>
+        <span class="shared-scope-chip">${escapeHtml(scopeLabel)}</span>
       </div>
       ${
         ownerPerson?.id && (!state.session?.loggedIn || ownerPerson.id !== state.user?.id)
           ? (() => {
-              const isInvite = Boolean(link?.isInviteProfile);
               const linkType = isInvite ? 'invite' : 'shared';
               const linkValue = isInvite ? (ownerPerson.username || ownerPerson.id) : (link?.token || link?.id || '');
               if (!state.session?.loggedIn) {
                 return `
-                  <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--divider);">
+                  <div class="shared-profile-cta">
                     <button
                       type="button"
                       class="btn-primary"
                       data-action="sign-in-from-share-link"
                       data-link-type="${escapeHtml(linkType)}"
                       data-link-value="${escapeHtml(linkValue)}"
-                    >Sign in to add ${escapeHtml(ownerPerson.firstName || ownerPerson.name || 'friend')}</button>
+                    >Sign in to add ${escapeHtml(ownerDisplayName)}</button>
                   </div>
                 `;
               }
@@ -564,7 +568,7 @@ function renderActivePublicShareBody(state, link, dayIndex, currentNow, userSt) 
                 link?.relationshipStatus === 'pending_received' ||
                 (state.incomingRequests || []).some((r) => r.id === ownerPerson.id || r.username === ownerPerson.username);
               return `
-                <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--divider);">
+                <div class="shared-profile-cta">
                   ${
                     alreadyFriend
                       ? `<span class="pill-free-soft" data-bind="share-friend-status">Connected as friends</span>`
@@ -597,7 +601,7 @@ function renderActivePublicShareBody(state, link, dayIndex, currentNow, userSt) 
       }
     </div>
 
-    <div class="day-strip" style="padding:0;" role="tablist" aria-label="Select day">
+    <div class="day-strip" style="padding:0 16px;" role="tablist" aria-label="Select day">
       ${weekDates.map((d) => {
         const active = d.dayIndex === dayIndex;
         const isToday = d.dayIndex === currentNow.dayIndex;
@@ -611,14 +615,14 @@ function renderActivePublicShareBody(state, link, dayIndex, currentNow, userSt) 
           >
             <span class="d-let">${d.letter}</span>
             <span class="d-num">${d.num}</span>
-            <span class="d-dot" style="${isToday && !active ? 'background:#1FB86B;' : ''}"></span>
+            <span class="d-dot" style="${isToday && !active ? 'background:var(--free-outline);' : ''}"></span>
           </button>
         `;
       }).join('')}
     </div>
 
     <div class="card card-pad">
-      <div class="timeline-scroll" data-timeline-scroll="public-share" style="max-height:280px; overflow-y:auto;">
+      <div class="timeline-scroll" data-timeline-scroll="public-share" style="max-height:380px; overflow-y:auto;">
         <div class="timeline-wrap" style="height:640px;">
           <div class="timeline-hours">
             ${ticks
@@ -690,16 +694,16 @@ function renderActivePublicShareBody(state, link, dayIndex, currentNow, userSt) 
       </div>
     </div>
 
-    <div class="card-dark" style="padding:14px 16px;">
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <div>
-          <div style="font-family:var(--font-display); font-size:16px; font-weight:800; color:#FFF;">Find a time with ${escapeHtml(ownerPerson.firstName || ownerPerson.name)}</div>
-          <div style="font-size:12px; color:#B7C6BF;">Compare your schedule automatically on CNU Free</div>
+    <div class="card-dark shared-bottom-cta">
+      <div class="shared-bottom-cta-inner">
+        <div style="min-width:0;">
+          <div style="font-family:var(--font-display); font-size:16px; font-weight:800; color:#FFF;">Find a time with ${escapeHtml(ownerDisplayName)}</div>
+          <div style="font-size:12px; color:var(--muted-dark); margin-top:2px;">Compare your schedule automatically on CNU Free</div>
         </div>
         <button
           type="button"
           class="btn-mint"
-          style="width:auto; min-height:44px; padding:0 14px; font-size:13px;"
+          style="width:auto; min-height:44px; padding:0 16px; font-size:13px; flex-shrink:0;"
           data-action="get-cnu-free-cta"
         >Get CNU Free →</button>
       </div>

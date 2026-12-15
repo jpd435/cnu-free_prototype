@@ -97,30 +97,30 @@ export function renderWelcomeScreen(state) {
             : ''
         }
 
-        <div class="card-dark" style="padding:22px 20px;">
+        <div class="card-dark" style="margin:0; padding:24px 20px;">
           <div style="display:flex; align-items:center; gap:10px; margin-bottom:14px;">
-            <div style="width:36px; height:36px; border-radius:10px; background:rgba(108,242,162,0.16); display:flex; align-items:center; justify-content:center;">
+            <div style="width:36px; height:36px; border-radius:10px; background:rgba(108,242,162,0.16); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
               ${ICONS.brandMark}
             </div>
             <div>
               <div style="font-family:var(--font-display); font-weight:800; font-size:16px;">cnu free</div>
-              <div style="font-size:11px; color:#B7C6BF;">University schedule companion</div>
+              <div style="font-size:11px; color:var(--muted-dark);">University schedule companion</div>
             </div>
           </div>
           <h1 class="display-xl" style="color:#FFF; font-size:28px; margin-bottom:8px;">See who's free between classes.</h1>
-          <p style="font-size:13px; color:#B7C6BF; margin:0 0 18px; line-height:1.45;">
+          <p style="font-size:13px; color:var(--muted-dark); margin:0 0 18px; line-height:1.45;">
             Import your timetable from a photo, share free blocks with friends, and find time to meet without the group-chat back-and-forth.
           </p>
 
           <div style="background:rgba(255,255,255,0.08); border-radius:14px; padding:10px 12px;">
-            <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:800; color:#6CF2A2; margin-bottom:6px;">
+            <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:800; color:var(--free-bright); margin-bottom:6px;">
               <span>TUE · 1:00 – 4:00 PM</span>
               <span>3 FREE TOGETHER</span>
             </div>
             <div style="display:flex; gap:4px; height:18px;">
-              <div style="flex:2; background:#6CF2A2; border-radius:6px;"></div>
+              <div style="flex:2; background:var(--free-bright); border-radius:6px;"></div>
               <div style="flex:1; background:rgba(255,255,255,0.2); border-radius:6px;"></div>
-              <div style="flex:2; background:#6CF2A2; border-radius:6px;"></div>
+              <div style="flex:2; background:var(--free-bright); border-radius:6px;"></div>
             </div>
           </div>
         </div>
@@ -264,7 +264,7 @@ export function renderAuthScreen(state) {
               ? `
                 <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--divider);">
                   <label class="field-label" for="forgot-email">RECOVERY EMAIL</label>
-                  <div style="display:flex; gap:8px;">
+                  <div style="display:flex; flex-direction:column; gap:8px;">
                     <input
                       id="forgot-email"
                       type="email"
@@ -273,7 +273,7 @@ export function renderAuthScreen(state) {
                       placeholder="you@university.edu"
                       data-field="forgot-email"
                     />
-                    <button type="button" class="pill-btn-ink" data-action="send-reset-link">Send reset link</button>
+                    <button type="button" class="pill-btn-ink" style="align-self:flex-start;" data-action="send-reset-link">Send reset link</button>
                   </div>
                 </div>
               `
@@ -281,13 +281,15 @@ export function renderAuthScreen(state) {
           }
         </div>
 
-        <button
-          type="button"
-          class="btn-primary"
-          data-action="submit-auth-form"
-        >${mode === 'create' ? 'Create account' : 'Sign in'}</button>
+        <div class="screen-gutter">
+          <button
+            type="button"
+            class="btn-primary"
+            data-action="submit-auth-form"
+          >${mode === 'create' ? 'Create account' : 'Sign in'}</button>
+        </div>
 
-        <div style="text-align:center; font-size:13px; color:#5A6862; margin-top:8px;">
+        <div style="text-align:center; font-size:13px; color:var(--muted); padding:4px 16px 8px;">
           ${
             mode === 'create'
               ? `Already have an account? <button type="button" class="section-action" style="display:inline;" data-action="toggle-auth-mode">Sign in</button>`
@@ -342,12 +344,12 @@ export function renderImportUploadScreen(state = {}) {
         <span style="font-size:12px; font-weight:800; color:var(--muted);">STEP 1 OF 2</span>
       </div>
 
-      <div style="padding:0 16px 12px;">
-        <h1 class="display-xl">Import your timetable</h1>
+      <div style="padding:4px 16px 14px;">
+        <h1 class="display-xl" style="margin-bottom:6px;">Import your timetable</h1>
         <p class="body-copy">Upload a screenshot, photo, or PDF of your class schedule. We'll turn it into your week in seconds.</p>
       </div>
 
-      <div class="stack-gap">
+      <div class="stack-gap import-upload-body">
         <input
           id="timetable-file-input"
           type="file"
@@ -356,48 +358,52 @@ export function renderImportUploadScreen(state = {}) {
           data-field="timetable-file-input"
         />
 
-        ${inlineError ? `<div class="auth-inline-error" role="alert">${escapeHtml(inlineError)}</div>` : ''}
-        ${pdfBadge}
+        ${inlineError ? `<div class="screen-gutter"><div class="auth-inline-error" role="alert">${escapeHtml(inlineError)}</div></div>` : ''}
+        ${pdfBadge ? `<div class="screen-gutter">${pdfBadge}</div>` : ''}
 
-        <button
-          type="button"
-          class="dropzone"
-          style="width:100%;"
-          data-action="pick-timetable-photo"
-          data-source="PROMPT"
-        >
-          <div class="avatar avatar-lg av-mint" style="margin:0 auto 12px; color:var(--free-bright-text);">${ICONS.camera}</div>
-          <div style="font-family:var(--font-display); font-size:18px; font-weight:800; margin-bottom:4px;">Add a photo or PDF of your timetable</div>
-          <div class="row-sub" style="margin-bottom:14px;">Portal screenshots or schedule PDFs work best · PNG, JPG, or PDF (max 3 MB)</div>
-          <div style="display:flex; justify-content:center; gap:6px; flex-wrap:wrap;">
-            <span class="chip" style="min-height:28px; font-size:11px; background:var(--app-bg);">Course code</span>
-            <span class="chip" style="min-height:28px; font-size:11px; background:var(--app-bg);">Days &amp; times</span>
-            <span class="chip" style="min-height:28px; font-size:11px; background:var(--app-bg);">Room</span>
-          </div>
-        </button>
-
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <div class="screen-gutter">
           <button
             type="button"
-            class="btn-primary"
-            style="gap:8px; font-size:13px;"
+            class="dropzone"
+            style="width:100%;"
             data-action="pick-timetable-photo"
-            data-source="CAMERA"
-          >${ICONS.camera} Take photo</button>
-          <button
-            type="button"
-            class="btn-secondary"
-            style="background:var(--card-bg); border:1.5px solid var(--divider); border-radius:999px; gap:8px; font-size:13px;"
-            data-action="pick-timetable-photo"
-            data-source="PHOTOS"
-          >${ICONS.fileText} Choose file</button>
+            data-source="PROMPT"
+          >
+            <div class="avatar avatar-lg av-mint" style="margin:0 auto 14px; color:var(--free-bright-text);">${ICONS.camera}</div>
+            <div style="font-family:var(--font-display); font-size:18px; font-weight:800; color:var(--ink); margin-bottom:6px;">Add a photo or PDF of your timetable</div>
+            <div class="row-sub" style="margin-bottom:16px; line-height:1.45;">Portal screenshots or schedule PDFs work best · PNG, JPG, or PDF (max 3 MB)</div>
+            <div style="display:flex; justify-content:center; gap:8px; flex-wrap:wrap;">
+              <span class="chip dropzone-tag">Course code</span>
+              <span class="chip dropzone-tag">Days &amp; times</span>
+              <span class="chip dropzone-tag">Room</span>
+            </div>
+          </button>
         </div>
 
-        <div class="card card-pad" style="padding:14px 16px;">
-          <div class="eyebrow" style="margin-bottom:8px;">FOR BEST RESULTS</div>
-          <div style="display:flex; flex-direction:column; gap:8px; font-size:13px; color:var(--busy-text); font-weight:600;">
-            <div style="display:flex; align-items:center; gap:8px;"><span style="color:var(--free-outline);">${ICONS.check}</span> Crop so Monday–Saturday and all hours fit, or upload your PDF directly</div>
-            <div style="display:flex; align-items:center; gap:8px;"><span style="color:var(--free-outline);">${ICONS.check}</span> You'll review every class before anything is saved</div>
+        <div class="screen-gutter">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <button
+              type="button"
+              class="btn-primary"
+              style="gap:8px; font-size:13px;"
+              data-action="pick-timetable-photo"
+              data-source="CAMERA"
+            >${ICONS.camera} Take photo</button>
+            <button
+              type="button"
+              class="btn-secondary btn-auth-secondary"
+              style="gap:8px; font-size:13px;"
+              data-action="pick-timetable-photo"
+              data-source="PHOTOS"
+            >${ICONS.fileText} Choose file</button>
+          </div>
+        </div>
+
+        <div class="card card-pad" style="padding:16px;">
+          <div class="eyebrow" style="margin-bottom:10px;">FOR BEST RESULTS</div>
+          <div style="display:flex; flex-direction:column; gap:10px; font-size:13px; color:var(--secondary-text); font-weight:600; line-height:1.45;">
+            <div style="display:flex; align-items:flex-start; gap:10px;"><span style="color:var(--free-outline); flex-shrink:0; margin-top:1px;">${ICONS.check}</span><span>Crop so Monday–Saturday and all hours fit, or upload your PDF directly</span></div>
+            <div style="display:flex; align-items:flex-start; gap:10px;"><span style="color:var(--free-outline); flex-shrink:0; margin-top:1px;">${ICONS.check}</span><span>You'll review every class before anything is saved</span></div>
           </div>
         </div>
       </div>
@@ -425,7 +431,7 @@ export function renderOcrLoadingScreen(state) {
       </div>
 
       <div class="stack-gap">
-        ${pdfBadge}
+        ${pdfBadge ? `<div class="screen-gutter">${pdfBadge}</div>` : ''}
         <div class="scan-card">
           <div class="scan-line"></div>
           <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; opacity:0.65;" aria-hidden="true">
@@ -521,7 +527,7 @@ export function renderOcrReviewScreen(state) {
       </div>
 
       <div class="stack-gap">
-        ${pdfBadge}
+        ${pdfBadge ? `<div class="screen-gutter">${pdfBadge}</div>` : ''}
         ${
           review.overlaps.length > 0 || review.duplicates.length > 0
             ? `
@@ -697,14 +703,14 @@ export function renderOcrSuccessScreen(state) {
     <div class="screen-scroll no-nav" data-screen-id="29">
       <div style="padding:36px 16px 20px; display:flex; flex-direction:column; align-items:center; text-align:center;">
         <div class="success-check">${ICONS.checkLarge}</div>
-        <div class="eyebrow" style="color:#0B5A33;">TIMETABLE SAVED</div>
+        <div class="eyebrow" style="color:var(--free-soft-text);">TIMETABLE SAVED</div>
         <h1 class="display-xl" style="margin:6px 0 8px;">Your week is ready</h1>
         <p class="body-copy" style="max-width:300px; margin-bottom:20px;">
           We saved ${count} ${count === 1 ? 'class' : 'classes'} and calculated your free windows for ${dayRangeText}.
         </p>
 
         <div class="card card-pad" style="width:100%; margin:0 0 20px; text-align:left;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
             <div>
               <div class="eyebrow">WEEKLY SUMMARY</div>
               <div class="row-title" style="font-size:16px;">${count} ${count === 1 ? 'class' : 'classes'} · ${escapeHtml(privacyPill)}</div>
@@ -721,7 +727,7 @@ export function renderOcrSuccessScreen(state) {
               )
               .join('')}
           </div>
-          <div style="font-size:12px; color:#0B5A33; font-weight:700; margin-top:10px;">
+          <div style="font-size:12px; color:var(--free-soft-text); font-weight:700; margin-top:10px;">
             ${
               bestOverlap?.window?.formatted
                 ? `Best overlap today: ${escapeHtml(bestOverlap.window.formatted)} · ${escapeHtml(bestOverlap.copy)}`

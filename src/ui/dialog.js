@@ -58,8 +58,10 @@ export function renderRemoveFriendDialog(friend) {
         <div class="dialog-icon-circle">${ICONS.trash}</div>
         <h2 id="dlg-remove-title" class="dialog-title">Remove ${escapeHtml(firstName)} as a friend?</h2>
         <p class="dialog-copy">${escapeHtml(fullName)} won't see your schedule, and you won't see theirs. You can add each other again anytime.</p>
-        <button type="button" class="btn-danger" data-action="confirm-remove-friend" data-friend-id="${escapeHtml(friend?.id || 'gian')}">Remove friend</button>
-        <button type="button" class="btn-secondary" data-action="close-overlay">Cancel</button>
+        <div class="dialog-actions">
+          <button type="button" class="btn-danger" data-action="confirm-remove-friend" data-friend-id="${escapeHtml(friend?.id || 'gian')}">Remove friend</button>
+          <button type="button" class="btn-secondary btn-subtle-fill" data-action="close-overlay">Cancel</button>
+        </div>
       </div>
     </div>
   `;
@@ -77,8 +79,10 @@ export function renderBlockUserDialog(targetUser, showToastPreview = false) {
         <div class="dialog-icon-circle">${ICONS.block}</div>
         <h2 id="dlg-block-title" class="dialog-title">Block @${escapeHtml(username)}?</h2>
         <p class="dialog-copy">${escapeHtml(name)} won't be able to find you, send requests, or see your schedule. They won't be notified.</p>
-        <button type="button" class="btn-danger" data-action="confirm-block-user" data-person-id="${escapeHtml(targetUser?.id || 'marco')}">Block</button>
-        <button type="button" class="btn-secondary" data-action="close-overlay">Cancel</button>
+        <div class="dialog-actions">
+          <button type="button" class="btn-danger" data-action="confirm-block-user" data-person-id="${escapeHtml(targetUser?.id || 'marco')}">Block</button>
+          <button type="button" class="btn-secondary btn-subtle-fill" data-action="close-overlay">Cancel</button>
+        </div>
       </div>
     </div>
     ${
@@ -99,8 +103,10 @@ export function renderSignOutDialog(username = 'francis') {
         <div class="dialog-icon-circle">${ICONS.signout}</div>
         <h2 id="dlg-signout-title" class="dialog-title">Sign out of CNU Free?</h2>
         <p class="dialog-copy">Your schedule and friends stay saved on @${escapeHtml(username)}. Sign back in anytime.</p>
-        <button type="button" class="btn-primary" style="margin-bottom:8px;" data-action="confirm-sign-out">Sign out</button>
-        <button type="button" class="btn-secondary" data-action="close-overlay">Cancel</button>
+        <div class="dialog-actions">
+          <button type="button" class="btn-primary" data-action="confirm-sign-out">Sign out</button>
+          <button type="button" class="btn-secondary btn-subtle-fill" data-action="close-overlay">Cancel</button>
+        </div>
       </div>
     </div>
   `;
@@ -116,8 +122,10 @@ export function renderDeleteAccountDialog(username = 'francis') {
         <div class="dialog-icon-circle">${ICONS.trash}</div>
         <h2 id="dlg-delete-title" class="dialog-title">Delete your account?</h2>
         <p class="dialog-copy">This permanently removes @${escapeHtml(username)}, your timetable, groups, and share links. Friends will no longer see you. This can't be undone.</p>
-        <button type="button" class="btn-danger" data-action="confirm-delete-account">Delete account</button>
-        <button type="button" class="btn-secondary" data-action="close-overlay">Cancel</button>
+        <div class="dialog-actions">
+          <button type="button" class="btn-danger" data-action="confirm-delete-account">Delete account</button>
+          <button type="button" class="btn-secondary btn-subtle-fill" data-action="close-overlay">Cancel</button>
+        </div>
       </div>
     </div>
   `;
@@ -133,14 +141,15 @@ export function renderConfirmDialog({ title, copy, confirmLabel, confirmAction, 
         <div class="dialog-icon-circle">${danger ? ICONS.trash : ICONS.alert}</div>
         <h2 id="dlg-generic-title" class="dialog-title">${escapeHtml(title)}</h2>
         <p class="dialog-copy">${escapeHtml(copy)}</p>
-        <button
-          type="button"
-          class="${danger ? 'btn-danger' : 'btn-primary'}"
-          style="${danger ? '' : 'margin-bottom:8px;'}"
-          data-action="${escapeHtml(confirmAction)}"
-          data-payload="${escapeHtml(confirmPayload)}"
-        >${escapeHtml(confirmLabel)}</button>
-        <button type="button" class="btn-secondary" data-action="close-overlay">Cancel</button>
+        <div class="dialog-actions">
+          <button
+            type="button"
+            class="${danger ? 'btn-danger' : 'btn-primary'}"
+            data-action="${escapeHtml(confirmAction)}"
+            data-payload="${escapeHtml(confirmPayload)}"
+          >${escapeHtml(confirmLabel)}</button>
+          <button type="button" class="btn-secondary btn-subtle-fill" data-action="close-overlay">Cancel</button>
+        </div>
       </div>
     </div>
   `;

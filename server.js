@@ -15,7 +15,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { avatarClassFromName } from './src/seed.js';
-import { parseScheduleTitle } from './src/time.js';
+import { parseScheduleTitle, extractCleanRoomLocation } from './src/time.js';
 import { hashPassword, verifyPassword } from './db/init.js';
 import { getDbClient } from './db/client.js';
 
@@ -106,6 +106,7 @@ const ALLOWED_OCR_MIME_TYPES = new Set([
 const GEMINI_OCR_SYSTEM_INSTRUCTION =
   'Extract university class schedule entries (one per meeting time). ' +
   'Ignore student info, IDs, units, TOTAL UNITS, fees, exam dates, BREAK/vacant rows, logos, and phone status bars. ' +
+  'Put ONLY the room or location (e.g. D414, L307, Lab 2) in detail; never include section, teacher, instructor, or units in detail. ' +
   'Never guess unreadable values: leave missing fields empty and set needsReview=true with a short flagReason. ' +
   'Do not silently fix O/0 or I/1 confusables; keep exact text and set needsReview=true. ' +
   'Support M,T,W,TH,F,S,MW,TW,MWF,TTH,FRI,SAT,SUN, full day names, 12h/24h, 12:00NN (noon=720 min), TBA, and grid side-axis times. ' +
@@ -528,11 +529,14 @@ export function normalizeGeminiOcrClasses(rawList) {
 
     const parsed = parseScheduleTitle(rawTitle);
     const section = String(item.section || '').trim() || null;
-    const room = String(item.room || '').trim() || null;
+    const rawRoom = String(item.room || '').trim();
     const instructor = String(item.instructor || '').trim() || null;
     const meetingType = String(item.meetingType || '').trim() || null;
     const rawDetail = String(item.detail ?? '').trim();
-    const resolvedDetail = rawDetail || [room, section, meetingType].filter(Boolean).join(' · ') || parsed.detail || '';
+    const cleanRoom =
+      extractCleanRoomLocation(rawDetail, rawRoom) ||
+      extractCleanRoomLocation(parsed.detail || '');
+    const resolvedDetail = cleanRoom;
     const displayBase = subjectCode && rawTitle !== subjectCode && !rawTitle.includes(subjectCode)
       ? `${subjectCode} ${rawTitle}`
       : rawTitle;
@@ -549,7 +553,7 @@ export function normalizeGeminiOcrClasses(rawList) {
       short: parsed.short || subjectCode || rawTitle,
       detail: resolvedDetail,
       code: subjectCode || parsed.short || rawTitle,
-      room: room || resolvedDetail,
+      room: cleanRoom,
       section,
       instructor,
       meetingType,

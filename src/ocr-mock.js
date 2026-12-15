@@ -5,7 +5,7 @@
  *   with ITMC314 (Fri 8:00 – 11:00 AM) flagged "Check time".
  */
 
-import { parseScheduleTitle } from './time.js';
+import { parseScheduleTitle, extractCleanRoomLocation } from './time.js';
 
 export const OCR_SCAN_DELAY_MS = 2200;
 
@@ -119,7 +119,10 @@ function normalizeClientOcrDrafts(rawList = []) {
       const subjectCode = String(item.subjectCode || item.code || '').trim();
       const rawTitle = String(item.title || item.short || subjectCode || '').trim();
       const parsed = parseScheduleTitle(rawTitle);
-      const detail = String(item.detail ?? item.room ?? parsed.detail ?? '').trim();
+      const cleanRoom =
+        extractCleanRoomLocation(item.detail ?? '', item.room ?? '') ||
+        extractCleanRoomLocation(parsed.detail ?? '');
+      const detail = cleanRoom;
       const short = String(item.short || parsed.short || subjectCode || rawTitle).trim();
       const days = Array.isArray(item.days)
         ? item.days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
@@ -145,7 +148,7 @@ function normalizeClientOcrDrafts(rawList = []) {
         short,
         detail,
         code: subjectCode || short,
-        room: item.room || detail,
+        room: cleanRoom,
         section: item.section || null,
         instructor: item.instructor || null,
         meetingType: item.meetingType || null,

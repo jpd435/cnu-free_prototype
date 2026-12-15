@@ -141,9 +141,9 @@ export function renderShareLinkSheet(state) {
               ${expiredLinks
                 .map(
                   (link) => `
-                    <div class="card card-pad row" style="padding:10px 14px; background:#F5F7F6; margin-bottom:8px;">
+                    <div class="card card-pad row sheet-expired-row">
                       <div class="row-body">
-                        <div class="row-title" style="font-size:13px; color:#5A6862;">${escapeHtml(resolveShareLinkUrl(link))}</div>
+                        <div class="row-title" style="font-size:13px; color:var(--muted);">${escapeHtml(resolveShareLinkUrl(link))}</div>
                         <div class="row-sub">Expired ${escapeHtml(link.expiresLabel)}</div>
                       </div>
                       <button type="button" class="section-action" data-action="delete-expired-link" data-link-id="${escapeHtml(link.id)}">Delete</button>
@@ -191,7 +191,7 @@ export function renderEditProfileSheet(state) {
                       <button
                         type="button"
                         class="avatar avatar-sm ${swatch.id}"
-                        style="border:${state.user.avatarClass === swatch.id ? '2.5px solid #1FB86B' : '2px solid transparent'}; cursor:pointer;"
+                        style="border:${state.user.avatarClass === swatch.id ? '2.5px solid var(--free-outline)' : '2px solid transparent'}; cursor:pointer;"
                         data-action="select-avatar-color"
                         data-avatar-class="${swatch.id}"
                         aria-label="Color ${swatch.label}"
@@ -225,7 +225,7 @@ export function renderEditProfileSheet(state) {
                   ${escapeHtml(uCheck.error.replace(/Try [a-z0-9._]+\.?/i, ''))}
                   ${
                     uCheck.suggestion
-                      ? `Try <button type="button" data-action="use-username-suggestion" data-suggestion="${escapeHtml(uCheck.suggestion)}" style="background:none; border:none; color:#B3261E; font-weight:800; text-decoration:underline; cursor:pointer; padding:0;">${escapeHtml(uCheck.suggestion)}</button>`
+                      ? `Try <button type="button" data-action="use-username-suggestion" data-suggestion="${escapeHtml(uCheck.suggestion)}" style="background:none; border:none; color:var(--danger); font-weight:800; text-decoration:underline; cursor:pointer; padding:0;">${escapeHtml(uCheck.suggestion)}</button>`
                       : ''
                   }
                 </div>
@@ -304,7 +304,7 @@ export function renderFriendActionSheet(friend, groups = []) {
     <div class="overlay-backdrop" data-action="close-overlay">
       <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="sheet-friend-actions-title" data-sheet="true">
         <div class="sheet-handle" data-action="close-overlay"></div>
-        <div class="row" style="padding:0 0 12px; border-bottom:1px solid #E3E8E5; margin-bottom:10px;">
+        <div class="row" style="padding:0 0 14px; border-bottom:1px solid var(--divider); margin-bottom:14px;">
           ${renderAvatar({ initials: friend.initials, avatarClass: friend.avatarClass })}
           <div class="row-body">
             <h2 id="sheet-friend-actions-title" class="row-title">${escapeHtml(friend.name)}</h2>
@@ -312,52 +312,58 @@ export function renderFriendActionSheet(friend, groups = []) {
           </div>
         </div>
 
-        <button type="button" class="btn-secondary" style="justify-content:flex-start; padding:0 14px; margin-bottom:6px; background:#F5F7F6; border-radius:14px;" data-action="friend-sheet-view-schedule" data-friend-id="${escapeHtml(friend.id)}">
-          View schedule
-        </button>
+        <div class="sheet-action-stack">
+          <button type="button" class="sheet-action-btn" data-action="friend-sheet-view-schedule" data-friend-id="${escapeHtml(friend.id)}">
+            <span>View schedule</span>
+            <span style="color:var(--muted); display:inline-flex;">${ICONS.chevronRight}</span>
+          </button>
 
-        ${
-          groups.length > 0
-            ? `
-              <div class="section-header" style="margin:8px 0 6px;"><span class="section-label">ADD TO GROUP</span></div>
-              <div class="chip-row" style="margin-bottom:10px;">
-                ${groups
-                  .map(
-                    (g) => `
-                      <button
-                        type="button"
-                        class="chip ${g.memberIds.includes(friend.id) ? 'active' : ''}"
-                        data-action="friend-sheet-add-group"
-                        data-friend-id="${escapeHtml(friend.id)}"
-                        data-group-id="${escapeHtml(g.id)}"
-                      >${escapeHtml(g.name)}</button>
-                    `
-                  )
-                  .join('')}
-              </div>
-            `
-            : ''
-        }
+          ${
+            groups.length > 0
+              ? `
+                <div style="margin:6px 0 4px;">
+                  <div class="section-header" style="margin:0 0 8px;"><span class="section-label">ADD TO GROUP</span></div>
+                  <div class="chip-row" style="padding:0;">
+                    ${groups
+                      .map(
+                        (g) => `
+                          <button
+                            type="button"
+                            class="chip ${g.memberIds.includes(friend.id) ? 'active' : ''}"
+                            data-action="friend-sheet-add-group"
+                            data-friend-id="${escapeHtml(friend.id)}"
+                            data-group-id="${escapeHtml(g.id)}"
+                          >${escapeHtml(g.name)}</button>
+                        `
+                      )
+                      .join('')}
+                  </div>
+                </div>
+              `
+              : ''
+          }
 
-        <button type="button" class="btn-secondary" style="justify-content:flex-start; padding:0 14px; margin-bottom:6px; color:#B3261E; background:#FDE4E4; border-radius:14px;" data-action="open-remove-friend-dialog" data-friend-id="${escapeHtml(friend.id)}">
-          Remove friend
-        </button>
-        <button type="button" class="btn-secondary" style="justify-content:flex-start; padding:0 14px; margin-bottom:8px; color:#B3261E; background:#FDE4E4; border-radius:14px;" data-action="open-block-user-dialog" data-person-id="${escapeHtml(friend.id)}">
-          Block @${escapeHtml(friend.username)}
-        </button>
-        <button type="button" class="btn-secondary" data-action="close-overlay">Cancel</button>
+          <button type="button" class="sheet-action-btn sheet-action-danger" data-action="open-remove-friend-dialog" data-friend-id="${escapeHtml(friend.id)}">
+            <span>Remove friend</span>
+          </button>
+          <button type="button" class="sheet-action-btn sheet-action-danger" data-action="open-block-user-dialog" data-person-id="${escapeHtml(friend.id)}">
+            <span>Block @${escapeHtml(friend.username)}</span>
+          </button>
+          <button type="button" class="btn-secondary" data-action="close-overlay">Cancel</button>
+        </div>
       </div>
     </div>
   `;
 }
 
 /**
- * Overlap "+ Friend" checklist sheet (Section 6.4 + Addendum B §6: lists all 10 with search)
+ * Overlap "+ Friend" checklist sheet (Section 6.4 + Addendum B §6)
  */
 export function renderOverlapFriendPickerSheet(state) {
-  const selectedIds = new Set(state.ui.overlapParticipantIds || ['francis', 'gian', 'danica']);
+  const selectedIds = new Set(state.ui.overlapParticipantIds || []);
+  const allFriends = state.friends || [];
   const query = String(state.ui.overlapPickerSearch || '').trim().toLowerCase();
-  const filteredFriends = (state.friends || []).filter((f) => {
+  const filteredFriends = allFriends.filter((f) => {
     if (!query) return true;
     return f.name.toLowerCase().includes(query) || f.username.toLowerCase().includes(query);
   });
@@ -369,44 +375,62 @@ export function renderOverlapFriendPickerSheet(state) {
         <h2 id="sheet-overlap-picker-title" class="sheet-title">Compare schedules</h2>
         <p class="sheet-sub">Select friends to include in shared free time.</p>
 
-        <div class="search-wrap" style="margin-bottom:10px;">
-          <span class="search-icon">${ICONS.search}</span>
-          <input
-            type="text"
-            class="search-input"
-            placeholder="Search 10 friends..."
-            aria-label="Search friends to compare"
-            value="${escapeHtml(state.ui.overlapPickerSearch || '')}"
-            data-field="overlap-picker-search"
-          />
-        </div>
+        ${
+          allFriends.length === 0
+            ? `
+              <div class="card card-pad empty-state-box" style="margin-bottom:14px; padding:24px 16px;">
+                <div class="empty-illus">${ICONS.users}</div>
+                <div class="row-title" style="margin-bottom:4px;">No friends added yet</div>
+                <div class="row-sub" style="margin-bottom:16px;">Add classmates first to compare schedules together.</div>
+                <button type="button" class="btn-primary" data-action="open-find-friends">Find friends</button>
+              </div>
+              <button type="button" class="btn-secondary btn-subtle-fill" data-action="close-overlay">Close</button>
+            `
+            : `
+              <div class="search-wrap" style="margin-bottom:12px;">
+                <span class="search-icon">${ICONS.search}</span>
+                <input
+                  type="text"
+                  class="search-input"
+                  placeholder="Search friends..."
+                  aria-label="Search friends to compare"
+                  value="${escapeHtml(state.ui.overlapPickerSearch || '')}"
+                  data-field="overlap-picker-search"
+                />
+              </div>
 
-        <div class="card card-pad" style="padding:4px 14px; margin-bottom:14px; max-height:320px; overflow-y:auto;">
-          ${filteredFriends
-            .map((f) => {
-              const checked = selectedIds.has(f.id);
-              const isPrivate = f.shareLevel === 'none' || f.sharesWithViewer === 'none';
-              return `
-                <label class="row" style="cursor:pointer;">
-                  ${renderAvatar({ initials: f.initials, avatarClass: f.avatarClass })}
-                  <div class="row-body">
-                    <div class="row-title">${escapeHtml(f.name)}</div>
-                    <div class="row-sub">@${escapeHtml(f.username)}${isPrivate ? ' · Private schedule' : ''}</div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    class="check-input"
-                    data-action="toggle-overlap-friend"
-                    data-person-id="${escapeHtml(f.id)}"
-                    ${checked ? 'checked' : ''}
-                  />
-                </label>
-              `;
-            })
-            .join('')}
-        </div>
+              <div class="card card-pad" style="padding:4px 14px; margin-bottom:14px; max-height:320px; overflow-y:auto;">
+                ${
+                  filteredFriends.length === 0
+                    ? `<div style="padding:18px 8px; text-align:center;"><span class="row-sub">No friends match "${escapeHtml(state.ui.overlapPickerSearch || '')}".</span></div>`
+                    : filteredFriends
+                        .map((f) => {
+                          const checked = selectedIds.has(f.id);
+                          const isPrivate = f.shareLevel === 'none' || f.sharesWithViewer === 'none';
+                          return `
+                            <label class="row" style="cursor:pointer;">
+                              ${renderAvatar({ initials: f.initials, avatarClass: f.avatarClass })}
+                              <div class="row-body">
+                                <div class="row-title">${escapeHtml(f.name)}</div>
+                                <div class="row-sub">@${escapeHtml(f.username)}${isPrivate ? ' · Private schedule' : ''}</div>
+                              </div>
+                              <input
+                                type="checkbox"
+                                class="check-input"
+                                data-action="toggle-overlap-friend"
+                                data-person-id="${escapeHtml(f.id)}"
+                                ${checked ? 'checked' : ''}
+                              />
+                            </label>
+                          `;
+                        })
+                        .join('')
+                }
+              </div>
 
-        <button type="button" class="btn-primary" data-action="close-overlay">Done</button>
+              <button type="button" class="btn-primary" data-action="close-overlay">Done</button>
+            `
+        }
       </div>
     </div>
   `;

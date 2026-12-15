@@ -53,8 +53,7 @@ export function renderMeScreen(state) {
         <!-- Profile Header Card -> Sheet 16 (Answers only: who this is, handle, and availability - Item 9) -->
         <button
           type="button"
-          class="card card-pad"
-          style="text-align:left; cursor:pointer; border:none;"
+          class="card card-pad card-btn"
           data-action="open-edit-profile-sheet"
         >
           <div class="row" style="padding:0 0 12px; border-bottom:1px solid var(--divider);">
@@ -81,7 +80,7 @@ export function renderMeScreen(state) {
           <div class="section-header" style="margin-top:0;"><span class="section-label">MY SCHEDULE</span></div>
           <div class="card card-pad" style="padding:4px 16px;">
             <button type="button" class="row" style="width:100%; background:none; border:none; text-align:left; cursor:pointer;" data-action="open-my-week">
-              <div class="avatar avatar-sm av-mint" style="color:#073D22;">${ICONS.calendar}</div>
+              <div class="avatar avatar-sm av-mint" style="color:var(--free-bright-text);">${ICONS.calendar}</div>
               <div class="row-body">
                 <div class="row-title">My week</div>
                 <div class="row-sub">Sem 1 · ${classCount} ${classCount === 1 ? 'class' : 'classes'} · ${escapeHtml(getWeekRangeLabel(currentNow))}</div>
@@ -123,7 +122,7 @@ export function renderMeScreen(state) {
             </button>
 
             <button type="button" class="row" style="width:100%; background:none; border:none; text-align:left; cursor:pointer;" data-action="open-share-link-sheet">
-              <div class="avatar avatar-sm av-mint" style="color:#073D22;">${ICONS.share}</div>
+              <div class="avatar avatar-sm av-mint" style="color:var(--free-bright-text);">${ICONS.share}</div>
               <div class="row-body">
                 <div class="row-title">Share links</div>
                 <div class="row-sub">${activeLinks.length} active${activeLinks[0] ? ` · /shared/${escapeHtml(activeLinks[0].token || activeLinks[0].id)}` : ''}</div>

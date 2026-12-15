@@ -177,26 +177,24 @@ export function renderNowScreen(state) {
             ? `
               <button
                 type="button"
-                class="card card-pad"
-                style="text-align:left; cursor:pointer; border:1.5px dashed #1FB86B; background:#F4FBF7;"
+                class="card card-pad add-timetable-cta"
                 data-action="open-import-timetable"
                 data-bind="now-your-day-card"
               >
                 <div class="row" style="padding:0;">
-                  <div class="avatar avatar-sm av-mint">${ICONS.camera}</div>
+                  <div class="avatar avatar-sm av-mint" style="color:var(--free-bright-text);">${ICONS.camera}</div>
                   <div class="row-body">
-                    <div class="row-title" style="color:#073D22;">Add your timetable</div>
+                    <div class="row-title" style="color:var(--card-mint-title);">Add your timetable</div>
                     <div class="row-sub">Import a photo or add classes so friends see when you're free.</div>
                   </div>
-                  <span style="color:#073D22;">${ICONS.chevronRight}</span>
+                  <span style="color:var(--card-mint-title);">${ICONS.chevronRight}</span>
                 </div>
               </button>
             `
             : `
               <button
                 type="button"
-                class="card card-pad"
-                style="text-align:left; cursor:pointer; border:none;"
+                class="card card-pad card-btn"
                 data-action="open-my-day-from-now"
                 data-bind="now-your-day-card"
               >
@@ -235,9 +233,9 @@ export function renderNowScreen(state) {
                 data-bind="now-best-window-card"
                 style="cursor:pointer;"
               >
-                <div class="eyebrow" style="color:#0B5A33;" data-bind="now-best-window-eyebrow">${escapeHtml(`Best window today · ${formatDuration(bestOverlap.window.duration)}`)}</div>
-                <div style="font-family:var(--font-display); font-size:21px; font-weight:800; color:#073D22; margin:3px 0 2px;" data-bind="now-best-window-time">${escapeHtml(`${bestOverlap.window.formatted} today`)}</div>
-                <div style="font-size:13px; color:#0B5A33; font-weight:600;" data-bind="now-best-window-copy">${escapeHtml(bestOverlap.copy)}</div>
+                <div class="eyebrow" style="color:var(--card-mint-sub);" data-bind="now-best-window-eyebrow">${escapeHtml(`Best window today · ${formatDuration(bestOverlap.window.duration)}`)}</div>
+                <div style="font-family:var(--font-display); font-size:21px; font-weight:800; color:var(--card-mint-title); margin:3px 0 2px;" data-bind="now-best-window-time">${escapeHtml(`${bestOverlap.window.formatted} today`)}</div>
+                <div style="font-size:13px; color:var(--card-mint-sub); font-weight:600;" data-bind="now-best-window-copy">${escapeHtml(bestOverlap.copy)}</div>
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px;">
                   <div class="avatar-stack" data-bind="now-best-window-avatars">
                     ${bestOverlap.participants
@@ -273,8 +271,8 @@ export function renderNowScreen(state) {
             ? `
               <button
                 type="button"
-                class="card card-pad row"
-                style="padding:12px 16px; text-align:left; cursor:pointer; border:none;"
+                class="card card-pad row card-btn"
+                style="padding:12px 16px;"
                 data-action="open-busy-now"
                 data-bind="now-busy-row"
               >
@@ -301,7 +299,7 @@ export function renderNowScreen(state) {
                       .join(' · ')
                   )}</div>
                 </div>
-                <span style="color:#5A6862;">${ICONS.chevronRight}</span>
+                <span style="color:var(--muted);">${ICONS.chevronRight}</span>
               </button>
             `
             : ''

@@ -43,6 +43,7 @@ import {
   getMergedBusySpans,
   computeFreeIntervals,
   parseScheduleTitle,
+  extractCleanRoomLocation,
   DAY_WINDOW_START,
   DAY_WINDOW_END,
   getWeekDates,
@@ -757,10 +758,11 @@ export function addEntry(payload = {}) {
   }
 
   const rawInputTitle = String(activity || '').trim();
-  const explicitRoom = String(room || '').trim();
+  const explicitRoom = extractCleanRoomLocation(room || '');
   const parsedTitle = parseScheduleTitle(
     explicitRoom && !rawInputTitle.includes('(') ? `${rawInputTitle} (${explicitRoom})` : rawInputTitle
   );
+  const cleanDetail = explicitRoom || extractCleanRoomLocation(parsedTitle.detail || '');
 
   return executeScheduleMutation({
     actionName: 'addEntry',
@@ -783,9 +785,9 @@ export function addEntry(payload = {}) {
           kind: 'class',
           title: parsedTitle.title,
           short: parsedTitle.short,
-          detail: explicitRoom || parsedTitle.detail,
+          detail: cleanDetail,
           code: parsedTitle.short,
-          room: explicitRoom || parsedTitle.detail,
+          room: cleanDetail,
           day: dIdx,
           dayIndex: dIdx,
           days: [dIdx],
@@ -862,10 +864,11 @@ export function updateEntry(payload = {}) {
   }
 
   const rawInputTitle = String(activity || '').trim();
-  const explicitRoom = String(room || '').trim();
+  const explicitRoom = extractCleanRoomLocation(room || '');
   const parsedTitle = parseScheduleTitle(
     explicitRoom && !rawInputTitle.includes('(') ? `${rawInputTitle} (${explicitRoom})` : rawInputTitle
   );
+  const cleanDetail = explicitRoom || extractCleanRoomLocation(parsedTitle.detail || '');
 
   return executeScheduleMutation({
     actionName: 'updateEntry',
@@ -880,9 +883,9 @@ export function updateEntry(payload = {}) {
 
       targetEntry.title = parsedTitle.title;
       targetEntry.short = parsedTitle.short;
-      targetEntry.detail = explicitRoom || parsedTitle.detail;
+      targetEntry.detail = cleanDetail;
       targetEntry.code = parsedTitle.short;
-      targetEntry.room = explicitRoom || parsedTitle.detail;
+      targetEntry.room = cleanDetail;
       targetEntry.days = [...newDays];
       targetEntry.day = newDays[0];
       targetEntry.dayIndex = newDays[0];
@@ -1571,10 +1574,13 @@ export function selectOverlap(state, rawParticipantIds = null, rawDayIndex = nul
       ? state.ui.overlapParticipantIds
       : ['francis', 'gian', 'danica'];
 
+  const hasFriends = (state.friends || []).length > 0;
   const participantIds = baseIds.includes('francis') ? [...baseIds] : ['francis', ...baseIds];
   const participants = participantIds
     .map((id) => (id === 'francis' || id === state.user.id ? state.user : state.friends.find((f) => f.id === id)))
     .filter(Boolean);
+  const friendParticipants = participants.filter((p) => p.id !== 'francis' && p.id !== state.user.id);
+  const isSolo = !hasFriends || friendParticipants.length === 0;
 
   const normalizedIds = participants.map((p) => p.id);
   const selWin = state.ui.selectedOverlapWindow;
@@ -1583,7 +1589,7 @@ export function selectOverlap(state, rawParticipantIds = null, rawDayIndex = nul
 
   const signature = `${normalizedIds.map((id) => getOwnerRev(state, id)).join(',')}|${normalizedIds
     .map((id) => getPersonPrivacySig(state, id))
-    .join(',')}|${dayIndex}|${selWinSig}|${state.proposalsRev || 1}|${state.activeProposalId || ''}`;
+    .join(',')}|${dayIndex}|${selWinSig}|${state.proposalsRev || 1}|${state.activeProposalId || ''}|${hasFriends ? 1 : 0}`;
 
   return memoizeSelector({
     cacheKey: `overlap:${normalizedIds.join(',')}:${dayIndex}`,
@@ -1591,6 +1597,42 @@ export function selectOverlap(state, rawParticipantIds = null, rawDayIndex = nul
     days: [dayIndex],
     signature,
     compute: () => {
+      const columns = participants.map((p) => buildParticipantColumnModel(p, dayIndex, state.user.id));
+      const weekDates = getWeekDates(currentNow);
+      const dayMeta = weekDates[dayIndex] || weekDates[currentNow.dayIndex] || weekDates[0];
+
+      if (isSolo) {
+        return {
+          dayIndex,
+          dayMeta,
+          weekDates,
+          currentNow,
+          hasFriends,
+          isSolo: true,
+          participants,
+          participantIds: normalizedIds,
+          overlapResult: {
+            windows: [],
+            intervals: [],
+            bestWindow: null,
+            selectedWindow: null,
+            activeParticipants: participants,
+            privateParticipants: [],
+            flaggedPrivate: []
+          },
+          windows: [],
+          bestWindow: null,
+          selectedWindow: null,
+          columns,
+          friendNamesText: 'friends',
+          suggestButtonLabel: '',
+          hasPrivateParticipant: false,
+          firstPrivateParticipant: null,
+          nextDayFallback: null,
+          activeProposal: null
+        };
+      }
+
       const rawResult = overlap(participants, dayIndex, {
         viewerId: state.user.id,
         groups: state.groups
@@ -1645,15 +1687,13 @@ export function selectOverlap(state, rawParticipantIds = null, rawDayIndex = nul
         suggestButtonLabel = `Suggest ${formatTime12(selectedWindow.start)} to ${friendNamesText}`;
       }
 
-      const columns = participants.map((p) => buildParticipantColumnModel(p, dayIndex, state.user.id));
-      const weekDates = getWeekDates(currentNow);
-      const dayMeta = weekDates[dayIndex] || weekDates[currentNow.dayIndex] || weekDates[0];
-
       return {
         dayIndex,
         dayMeta,
         weekDates,
         currentNow,
+        hasFriends,
+        isSolo: false,
         participants,
         participantIds: normalizedIds,
         overlapResult: normalizedResult,
@@ -2353,17 +2393,18 @@ export const repo = {
             return { ok: false, errors: validation.errors };
           }
           const rawInputTitle = String(form.activity || '').trim();
-          const explicitRoom = String(form.room || '').trim();
+          const explicitRoom = extractCleanRoomLocation(form.room || '');
           const parsedTitle = parseScheduleTitle(
             explicitRoom && !rawInputTitle.includes('(') ? `${rawInputTitle} (${explicitRoom})` : rawInputTitle
           );
+          const cleanDetail = explicitRoom || extractCleanRoomLocation(parsedTitle.detail || '');
           const draft = (_state.ocrDrafts || []).find((d) => d.id === _state.ui.editingClassId);
           if (draft) {
             draft.title = parsedTitle.title;
             draft.short = parsedTitle.short;
-            draft.detail = explicitRoom || parsedTitle.detail;
+            draft.detail = cleanDetail;
             draft.code = parsedTitle.short;
-            draft.room = explicitRoom || parsedTitle.detail;
+            draft.room = cleanDetail;
             draft.days = [...(form.days || [4])];
             draft.start = validation.parsed.startMins;
             draft.end = validation.parsed.endMins;
@@ -3579,7 +3620,7 @@ export const repo = {
               : [1];
             _state.ui.classForm = {
               activity: entry.short || entry.title || entry.code,
-              room: entry.detail || entry.room || '',
+              room: extractCleanRoomLocation(entry.detail || '', entry.room || ''),
               days: daysList,
               starts: minutesToTimeInput(entry.start),
               ends: minutesToTimeInput(entry.end),
@@ -3593,7 +3634,7 @@ export const repo = {
             _state.ui.editingClassId = draft.id;
             _state.ui.classForm = {
               activity: draft.short || draft.title || draft.code,
-              room: draft.detail || draft.room || '',
+              room: extractCleanRoomLocation(draft.detail || '', draft.room || ''),
               days: [...(draft.days || [4])],
               starts: minutesToTimeInput(draft.start),
               ends: minutesToTimeInput(draft.end),

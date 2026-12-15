@@ -1066,4 +1066,105 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
     await expect(page.locator('#phoneFrame')).toContainText('ITEC307');
     await expect(page.locator('#phoneFrame')).toContainText('12:00 PM');
   });
+
+  test('19. Systemwide UI polish — zero-friend Overlap, circular day pills, My week height, dialog sizing, and Light/Dark mode', async ({ page }) => {
+    // 1. Production clean state (0 friends): Overlap must show empty-friends state, zero ALL 1 FREE / SHARED FREE WINDOWS
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await page.locator('[data-action="open-auth-create"]').click();
+    const uname = `ui_polish_${Date.now().toString(36).slice(-5)}`;
+    await page.fill('[data-field="auth-firstName"]', 'Polly');
+    await page.fill('[data-field="auth-lastName"]', 'Lee');
+    await page.fill('[data-field="auth-username"]', uname);
+    await page.fill('[data-field="auth-password"]', 'Password123!');
+    await page.locator('[data-action="submit-auth-form"]').click();
+    await expect(page.locator('[data-screen-id="1"]')).toBeVisible();
+
+    // Open Import Timetable (Screen 28) and verify aligned 16px horizontal gutters
+    await page.locator('[data-action="open-import-timetable"]').first().click();
+    await expect(page.locator('[data-screen-id="28"]')).toBeVisible();
+
+    const dropBox = await page.locator('.dropzone').boundingBox();
+    const helperBox = await page.locator('[data-screen-id="28"] .card').first().boundingBox();
+    expect(dropBox.x).toBeGreaterThanOrEqual(14);
+    expect(Math.abs(dropBox.x - helperBox.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(dropBox.width - helperBox.width)).toBeLessThanOrEqual(2);
+
+    // Dismiss import -> navigate to Overlap tab with 0 friends
+    await page.locator('[data-action="cancel-import-upload"]').click();
+    await expect(page.locator('[data-screen-id="1"]')).toBeVisible();
+    await page.locator('.bottom-nav [data-tab="Overlap"]').click();
+    await expect(page.locator('[data-bind="overlap-empty-friends"]')).toBeVisible();
+    const overlapText = await page.locator('#phoneFrame').innerText();
+    expect(overlapText).toContain('No friends to compare yet');
+    expect(overlapText).not.toContain('ALL 1 FREE');
+    expect(overlapText).not.toContain('SHARED FREE WINDOWS');
+
+    // 2. Inspector demo mode checks across key screens in BOTH Light Mode and Dark Mode
+    // Clear the 0-friend production session from Part 1 so inspector mode loads the demo roster
+    await page.context().clearCookies();
+    await page.evaluate(() => localStorage.clear());
+    await page.goto('/?inspector=1');
+    await page.evaluate(() => window.CNUFreeRepo.resetToSeed());
+
+    // Compare schedules sheet placeholder must NOT assume "Search 10 friends..."
+    await page.evaluate(() => window.navigateToScreen('2'));
+    await page.locator('[data-action="open-overlap-picker-sheet"]').click();
+    const pickerInput = page.locator('[data-field="overlap-picker-search"]');
+    await expect(pickerInput).toBeVisible();
+    const placeholder = await pickerInput.getAttribute('placeholder');
+    expect(placeholder).toBe('Search friends...');
+    expect(placeholder).not.toContain('10');
+    await page.locator('.sheet-card [data-action="close-overlay"]').last().click();
+
+    // Screen 8 (My week): grid card expands cleanly without 360px dead-space cap
+    await page.evaluate(() => window.navigateToScreen('8'));
+    const gridCardBox = await page.locator('.schedule-grid-card').boundingBox();
+    expect(gridCardBox.height).toBeGreaterThan(380);
+
+    // Screen 9 (Add / Edit class): all 7 weekday pills are exact circles (width === height)
+    await page.evaluate(() => window.navigateToScreen('9'));
+    const dayPills = page.locator('.weekday-pill');
+    await expect(dayPills).toHaveCount(7);
+    for (let i = 0; i < 7; i++) {
+      const box = await dayPills.nth(i).boundingBox();
+      expect(Math.abs(box.width - box.height)).toBeLessThanOrEqual(1.5);
+      const rad = await dayPills.nth(i).evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+      expect(rad).toBeGreaterThanOrEqual(box.width / 2 - 2);
+    }
+
+    // Screen 17 (Sign out dialog): generous width and separated actions
+    await page.evaluate(() => window.navigateToScreen('17'));
+    const dialogBox = await page.locator('.dialog-card').boundingBox();
+    expect(dialogBox.width).toBeGreaterThanOrEqual(290);
+
+    // Toggle Dark Mode and verify screens 1, 2, 6, 8, 9, 28, 30, 38 render cleanly with dark surfaces & zero overflow
+    await page.evaluate(() => window.navigateToScreen('30'));
+    await page.locator('[data-action="set-theme-mode"][data-theme-mode="dark"]').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+    for (const sid of ['1', '2', '6', '8', '9', '28', '30', '38']) {
+      await page.evaluate((id) => window.navigateToScreen(id), sid);
+      const check = await page.evaluate(() => {
+        const frame = document.getElementById('phoneFrame');
+        const bg = getComputedStyle(frame).backgroundColor;
+        const imgs = frame.querySelectorAll('img').length;
+        const overflow = document.documentElement.scrollWidth > window.innerWidth;
+        return { bg, imgs, overflow };
+      });
+      expect(check.bg).toBe('rgb(9, 20, 16)');
+      expect(check.imgs).toBe(0);
+      expect(check.overflow).toBe(false);
+    }
+
+    // Verify top-bar icon button on Now in Dark Mode is NOT bright white
+    await page.evaluate(() => window.navigateToScreen('1'));
+    const iconBtnBg = await page.locator('[data-bind="now-inbox-btn"]').evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(iconBtnBg).not.toBe('rgb(255, 255, 255)');
+
+    // Restore Light Mode so clean state remains default
+    await page.evaluate(() => window.navigateToScreen('30'));
+    await page.locator('[data-action="set-theme-mode"][data-theme-mode="light"]').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  });
 });

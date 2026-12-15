@@ -83,7 +83,7 @@ export function renderGroupDetailScreen(state) {
             <div class="row-body">
               <div class="eyebrow">GROUP · ${members.length} ${members.length === 1 ? 'MEMBER' : 'MEMBERS'}</div>
               <h1 style="font-family:var(--font-display); font-size:24px; font-weight:800; margin:2px 0;">${escapeHtml(group.name)}</h1>
-              <div class="row-sub" style="color:#0B5A33; font-weight:700;">
+              <div class="row-sub" style="color:var(--free-soft-text); font-weight:700;">
                 ${freeNowMembers.length} of ${nonPrivateMembers.length} free right now${
                   freeNowMembers.length > 0
                     ? ` · ${escapeHtml(freeNowMembers.map((m) => m.friend.firstName).join(', '))}`
@@ -96,20 +96,20 @@ export function renderGroupDetailScreen(state) {
 
         <!-- Group Best Window Mint Card -->
         <div class="card-mint-overlap">
-          <div class="eyebrow" style="color:#0B5A33;">
+          <div class="eyebrow" style="color:var(--card-mint-sub);">
             ${
               bestWin
                 ? `${members.length === 1 ? 'SHARED FREE TIME' : 'MOST MEMBERS FREE TODAY'} · ${escapeHtml(formatDuration(bestWin.duration).toUpperCase())}`
                 : 'SHARED GROUP AVAILABILITY'
             }
           </div>
-          <div style="font-family:var(--font-display); font-size:20px; font-weight:800; color:#073D22; margin:3px 0 2px;">
+          <div style="font-family:var(--font-display); font-size:20px; font-weight:800; color:var(--card-mint-title); margin:3px 0 2px;">
             ${bestWin ? `${escapeHtml(bestWin.formatted)} today` : 'Compare schedules'}
           </div>
-          <div style="font-size:12px; color:#0B5A33; font-weight:600;">
+          <div style="font-size:12px; color:var(--card-mint-sub); font-weight:600;">
             ${escapeHtml(
               overlapParticipants
-                .map((p) => (p.id === state.user.id ? 'Francis (You)' : p.firstName))
+                .map((p) => (p.id === state.user.id ? `${state.user.firstName || 'You'} (You)` : p.firstName))
                 .join(', ')
             )}${
               privateMembers.length > 0

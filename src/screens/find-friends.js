@@ -204,8 +204,8 @@ export function renderRequestsScreen(state) {
                         >Accept</button>
                         <button
                           type="button"
-                          class="btn-secondary"
-                          style="min-height:44px; font-size:13px; background:#E8ECEA; border-radius:999px;"
+                          class="btn-secondary btn-subtle-fill"
+                          style="min-height:44px; font-size:13px;"
                           data-action="decline-friend-request"
                           data-person-id="${escapeHtml(req.id)}"
                         >Decline</button>
@@ -229,16 +229,16 @@ export function renderRequestsScreen(state) {
               ${connected
                 .map(
                   (c) => `
-                    <div class="card card-pad row" style="padding:12px 14px; background:#D5F5E3; border:1.5px solid #1FB86B;">
-                      <div class="avatar avatar-sm" style="background:#0B5A33; color:#FFF;">${ICONS.check}</div>
+                    <div class="card card-pad row card-mint-overlap" style="padding:12px 14px;">
+                      <div class="avatar avatar-sm" style="background:var(--free-outline); color:var(--free-bright-text);">${ICONS.check}</div>
                       <div class="row-body">
-                        <div class="row-title" style="color:#073D22;">You and ${escapeHtml(c.firstName)} are now friends</div>
-                        <div class="row-sub" style="color:#0B5A33;">Added to your Friends list · No timetable yet</div>
+                        <div class="row-title" style="color:var(--card-mint-title);">You and ${escapeHtml(c.firstName)} are now friends</div>
+                        <div class="row-sub" style="color:var(--card-mint-sub);">Added to your Friends list · No timetable yet</div>
                       </div>
                       <button
                         type="button"
                         class="section-action"
-                        style="color:#073D22;"
+                        style="color:var(--card-mint-title);"
                         data-action="open-friend-schedule"
                         data-friend-id="${escapeHtml(c.personId)}"
                       >View →</button>

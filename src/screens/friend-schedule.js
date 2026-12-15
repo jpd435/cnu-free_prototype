@@ -97,18 +97,18 @@ export function renderFriendScheduleScreen(state, modeOverride = null) {
               isPrivate
                 ? `
                   <span class="pill-amber">Private</span>
-                  <span style="font-size:12px; color:#5A6862; font-weight:700;">Schedule hidden</span>
+                  <span style="font-size:12px; color:var(--muted); font-weight:700;">Schedule hidden</span>
                 `
                 : friendSt.state === 'busy'
                 ? `
                   <span class="pill-busy status-pill" data-person-id="${escapeHtml(friend.id)}" data-person-state="busy">Busy</span>
-                  <span style="font-size:12px; color:#E06A3B; font-weight:700;">
+                  <span style="font-size:12px; color:var(--status-busy-accent); font-weight:700;">
                     Until ${escapeHtml(friendSt.untilFormatted || 'later')}
                   </span>
                 `
                 : `
                   <span class="pill-free-soft status-pill" data-person-id="${escapeHtml(friend.id)}" data-person-state="free">Free</span>
-                  <span style="font-size:12px; color:#0B5A33; font-weight:700;">
+                  <span style="font-size:12px; color:var(--free-soft-text); font-weight:700;">
                     ${escapeHtml(friendSt.noTimetable ? 'No timetable yet' : friendSt.untilFormatted ? `Until ${friendSt.untilFormatted}` : 'Rest of the day')}
                   </span>
                 `
@@ -164,7 +164,7 @@ function renderFriendDayBody(friend, dayIndex, dayMeta, currentNow, weekDates = 
           >
             <span class="d-let">${d.letter}</span>
             <span class="d-num">${d.num}</span>
-            <span class="d-dot" style="${isToday && !active ? 'background:#1FB86B;' : ''}"></span>
+            <span class="d-dot" style="${isToday && !active ? 'background:var(--free-outline);' : ''}"></span>
           </button>
         `;
       }).join('')}
@@ -301,9 +301,9 @@ function renderFriendWeekBody(friend, _user, sharedOverlap, currentNow, weekDate
     </div>
 
     <div class="card-dark" style="padding:14px 16px;">
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <div>
-          <div class="eyebrow" style="color:#6CF2A2;">YOU &amp; ${escapeHtml(friend.firstName.toUpperCase())} BOTH FREE</div>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+        <div style="min-width:0;">
+          <div class="eyebrow" style="color:var(--free-bright);">YOU &amp; ${escapeHtml(friend.firstName.toUpperCase())} BOTH FREE</div>
           <div style="font-family:var(--font-display); font-size:16px; font-weight:800; color:#FFF; margin-top:2px;">
             ${
               bestShared
@@ -311,12 +311,12 @@ function renderFriendWeekBody(friend, _user, sharedOverlap, currentNow, weekDate
                 : 'Tap Plan to check shared free windows'
             }
           </div>
-          <div style="font-size:12px; color:#B7C6BF;">Shared windows this week</div>
+          <div style="font-size:12px; color:var(--muted-dark);">Shared windows this week</div>
         </div>
         <button
           type="button"
           class="btn-mint"
-          style="width:auto; min-height:44px; padding:0 14px; font-size:13px;"
+          style="width:auto; min-height:44px; padding:0 14px; font-size:13px; flex-shrink:0;"
           data-action="find-time-with-friend"
           data-friend-id="${escapeHtml(friend.id)}"
         >Plan →</button>

@@ -24,6 +24,8 @@ export function renderOverlapScreen(state) {
   const {
     dayIndex,
     dayMeta,
+    hasFriends,
+    isSolo,
     participants,
     participantIds,
     overlapResult,
@@ -42,6 +44,32 @@ export function renderOverlapScreen(state) {
   const nowPct = Math.max(0, Math.min(100, ((currentNow.minutes - DAY_WINDOW_START) / (DAY_WINDOW_END - DAY_WINDOW_START)) * 100));
   const activeWindow = selectedWindow || bestWindow;
   const addChipLabel = '+ Add friend';
+  const totalFriendsCount = (state.friends || []).length;
+
+  if (!hasFriends || totalFriendsCount === 0) {
+    return `
+      <div class="screen-scroll" data-screen-id="2">
+        <div class="top-bar" style="padding-bottom:2px;">
+          <span class="meta-label" data-bind="overlap-meta-label">${escapeHtml(`Compare schedules · ${dayMeta.label || dayMeta.short}${dayIndex === currentNow.dayIndex ? ` · ${currentNow.formattedTime}` : ''}`)}</span>
+        </div>
+        <div style="padding:0 16px 8px;">
+          <h1 class="display-xl">Shared free time</h1>
+        </div>
+
+        <div class="stack-gap" style="margin-top:16px;">
+          <div class="card card-pad empty-state-box" data-bind="overlap-empty-friends">
+            <div class="empty-illus">${ICONS.overlap}</div>
+            <h2 class="dialog-title">No friends to compare yet</h2>
+            <p class="dialog-copy">Add classmates first so CNU Free can match your schedules and find shared vacant times together.</p>
+            <div class="dialog-actions" style="width:100%;">
+              <button type="button" class="btn-primary" data-action="open-find-friends">Find friends</button>
+              <button type="button" class="btn-secondary btn-auth-secondary" data-action="share-invite-link">Share your invite link</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
 
   return `
     <div class="screen-scroll" data-screen-id="${hasPrivateParticipant ? '36' : '2'}">
@@ -105,13 +133,24 @@ export function renderOverlapScreen(state) {
             >
               <span class="d-let">${d.letter}</span>
               <span class="d-num">${d.num}</span>
-              <span class="d-dot" style="${isToday && !active ? 'background:#1FB86B;' : ''}"></span>
+              <span class="d-dot" style="${isToday && !active ? 'background:var(--free-outline);' : ''}"></span>
             </button>
           `;
         }).join('')}
       </div>
 
       <div class="stack-gap">
+        ${
+          isSolo
+            ? `
+              <div class="card card-pad empty-state-box" data-bind="overlap-solo-prompt">
+                <div class="empty-illus">${ICONS.users}</div>
+                <h2 class="dialog-title">Pick at least one friend</h2>
+                <p class="dialog-copy">Select one or more friends to compare schedules and discover overlapping free time.</p>
+                <button type="button" class="btn-primary" data-action="open-overlap-picker-sheet">+ Add friend to compare</button>
+              </div>
+            `
+            : `
         <!-- State 36: Amber Private Banner when a private friend is selected -->
         ${
           hasPrivateParticipant && firstPrivateParticipant
@@ -120,8 +159,8 @@ export function renderOverlapScreen(state) {
                 <div class="row" style="padding:0; border:none;">
                   <div class="avatar avatar-sm av-gold" style="color:#5C3A00;">${ICONS.lock}</div>
                   <div class="row-body">
-                    <div class="row-title" style="color:#5C3A00;">${escapeHtml(`Can't include ${firstPrivateParticipant.firstName}`)}</div>
-                    <div class="row-sub" style="color:#5C3A00;">${escapeHtml(`${firstPrivateParticipant.firstName}'s schedule is private`)}</div>
+                    <div class="row-title" style="color:var(--amber-text);">${escapeHtml(`Can't include ${firstPrivateParticipant.firstName}`)}</div>
+                    <div class="row-sub" style="color:var(--amber-text);">${escapeHtml(`${firstPrivateParticipant.firstName}'s schedule is private`)}</div>
                   </div>
                 </div>
                 <button
@@ -143,13 +182,13 @@ export function renderOverlapScreen(state) {
             ? `
               <div
                 class="${activeProposal.conflict ? 'amber-banner' : 'card card-pad'}"
-                style="margin:0 16px; padding:10px 14px;"
+                style="margin:0 16px; padding:12px 14px;"
                 data-bind="overlap-proposal-banner"
               >
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
                   <div>
-                    <div class="eyebrow" style="color:${activeProposal.conflict ? '#5C3A00' : '#0B5A33'};" data-bind="overlap-proposal-status">${escapeHtml(activeProposal.status || 'Suggested')}</div>
-                    <div style="font-size:13px; font-weight:700; color:${activeProposal.conflict ? '#5C3A00' : '#073D22'};" data-bind="overlap-proposal-detail">${escapeHtml(
+                    <div class="eyebrow" style="color:${activeProposal.conflict ? 'var(--amber-text)' : 'var(--free-soft-text)'};" data-bind="overlap-proposal-status">${escapeHtml(activeProposal.status || 'Suggested')}</div>
+                    <div style="font-size:13px; font-weight:700; color:${activeProposal.conflict ? 'var(--amber-text)' : 'var(--ink)'};" data-bind="overlap-proposal-detail">${escapeHtml(
                       `${dayMeta.short} ${formatCompactRange(activeProposal.windowStart, activeProposal.windowEnd)}${
                         activeProposal.conflict ? ` · Overlaps ${activeProposal.conflictWith}` : ''
                       }`
@@ -166,12 +205,12 @@ export function renderOverlapScreen(state) {
           ${
             activeWindow && !hasPrivateParticipant
               ? `
-                <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; background:rgba(108, 242, 162, 0.18); border:1.5px solid #1FB86B; border-radius:12px; padding:8px 12px; margin-bottom:12px;">
-                  <div style="display:flex; align-items:center; gap:8px; min-width:0;">
-                    <span style="background:#0B5A33; color:#FFFFFF; font-size:10px; font-weight:800; padding:3px 7px; border-radius:6px; letter-spacing:0.04em; flex-shrink:0;">SHARED FREE</span>
-                    <span style="font-family:var(--font-display); font-weight:800; font-size:14px; color:#073D22;" class="clamp-1">${escapeHtml(activeWindow.formatted)}</span>
+                <div class="overlap-shared-banner">
+                  <div class="overlap-shared-banner-left">
+                    <span class="overlap-shared-tag">SHARED FREE</span>
+                    <span class="overlap-shared-time clamp-1">${escapeHtml(activeWindow.formatted)}</span>
                   </div>
-                  <span style="font-size:12px; font-weight:700; color:#0B5A33; flex-shrink:0;">${escapeHtml(formatDurationLong(activeWindow.duration))}</span>
+                  <span class="overlap-shared-dur">${escapeHtml(formatDurationLong(activeWindow.duration))}</span>
                 </div>
               `
               : ''
@@ -189,11 +228,11 @@ export function renderOverlapScreen(state) {
             <!-- Horizontally swipeable columns container -->
             <div class="overlap-columns-container" data-timeline-scroll="true" style="flex:1; min-width:0;">
               <div style="min-width:${Math.max(100, columns.length * 135)}px; width:100%;">
-                <div style="display:grid; grid-template-columns:repeat(${columns.length}, 1fr); gap:6px; height:22px; margin-bottom:8px; text-align:center; font-size:11px; font-weight:800; color:#5A6862;" data-bind="overlap-col-headers">
+                <div style="display:grid; grid-template-columns:repeat(${columns.length}, 1fr); gap:6px; height:22px; margin-bottom:8px; text-align:center; font-size:11px; font-weight:800; color:var(--muted);" data-bind="overlap-col-headers">
                   ${columns
                     .map(
                       (col) =>
-                        `<div class="clamp-1" data-key="col-hdr-${escapeHtml(col.personId)}" style="${col.isPrivate ? 'color:#5C3A00;' : ''}">${escapeHtml(col.name)}</div>`
+                        `<div class="clamp-1" data-key="col-hdr-${escapeHtml(col.personId)}" style="${col.isPrivate ? 'color:var(--amber-text);' : ''}">${escapeHtml(col.name)}</div>`
                     )
                     .join('')}
                 </div>
@@ -296,9 +335,9 @@ export function renderOverlapScreen(state) {
                 <div class="card-dark" style="padding:14px 16px;" data-bind="overlap-summary-card">
                   <div style="display:flex; flex-direction:column; gap:12px;">
                     <div>
-                      <div class="eyebrow" style="color:#6CF2A2;" data-bind="overlap-best-window-eyebrow">${escapeHtml(`Best window · ${formatDurationLong(bestWindow.duration)}`)}</div>
+                      <div class="eyebrow" style="color:var(--free-bright);" data-bind="overlap-best-window-eyebrow">${escapeHtml(`Best window · ${formatDurationLong(bestWindow.duration)}`)}</div>
                       <div style="font-family:var(--font-display); font-size:19px; font-weight:800; color:#FFF; margin-top:2px;" data-bind="overlap-best-window-title">${escapeHtml(`${dayMeta.short} ${bestWindow.formatted}`)}</div>
-                      <div style="font-size:12px; color:#B7C6BF; margin-top:2px;" data-bind="overlap-best-window-sub">${escapeHtml(
+                      <div style="font-size:12px; color:var(--muted-dark); margin-top:2px;" data-bind="overlap-best-window-sub">${escapeHtml(
                         `All ${overlapResult.activeParticipants.length} free${
                           windows.length > 1
                             ? ` · Also ${windows
@@ -340,6 +379,8 @@ export function renderOverlapScreen(state) {
               </div>
             `
         }
+            `
+        }
       </div>
     </div>
   `;
@@ -348,7 +389,7 @@ export function renderOverlapScreen(state) {
 function renderColumnFromModel(col) {
   if (col.isPrivate) {
     return `
-      <div data-overlap-col="${escapeHtml(col.personId)}" data-key="col-${escapeHtml(col.personId)}" style="position:relative; height:100%; border-radius:10px; background:repeating-linear-gradient(135deg, #DDE2DF 0 6px, #E8ECEA 6px 12px); display:flex; flex-direction:column; align-items:center; justify-content:center; color:#5A6862; gap:4px;">
+      <div class="overlap-private-col" data-overlap-col="${escapeHtml(col.personId)}" data-key="col-${escapeHtml(col.personId)}">
         ${ICONS.lock}
         <span style="font-size:11px; font-weight:800;">Private</span>
       </div>

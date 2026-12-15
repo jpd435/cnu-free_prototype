@@ -300,6 +300,73 @@ export function parseScheduleTitle(rawTitle) {
 }
 
 /**
+ * Extracts ONLY the room/location string from raw OCR or schedule metadata,
+ * stripping non-location key-value dumps like "Section: ...", "Teacher: ...",
+ * "Instructor: ...", "Units: ...", or "Type: ...".
+ */
+export function extractCleanRoomLocation(rawValue = '', explicitRoom = '') {
+  const cleanPiece = (val) =>
+    String(val ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[,;|·•\-–—:\s]+|[,;|·•\-–—:\s]+$/g, '')
+      .trim();
+
+  const ROOM_KEY_RE = /^(?:room|rm\.?|location|loc\.?|bldg\.?|building|venue|hall|lab(?:oratory)?)\s*[:\-]\s*(.+)$/i;
+  const NON_ROOM_KEY_RE = /^(?:section|sec\.?|block|teacher|instructor|faculty|prof\.?|professor|lecturer|adviser|advisor|units?|credits?|meeting\s*type|type|mode|sched(?:ule)?|time|days?|subject|course|code|class)\s*[:\-]/i;
+
+  const parseCandidate = (input) => {
+    const raw = String(input ?? '').replace(/\s+/g, ' ').trim();
+    if (!raw) return '';
+
+    // Split on common metadata delimiters (commas, semicolons, pipes, middle dots, newlines)
+    const segments = raw
+      .split(/\s*(?:[,;|\n·•]|(?:\s+-\s+))\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    // 1. Prefer an explicitly labeled Room/Location segment (e.g., "Room: D414")
+    const labeledRooms = [];
+    for (const seg of segments) {
+      const m = seg.match(ROOM_KEY_RE);
+      if (m && m[1]) {
+        const cleaned = cleanPiece(m[1]);
+        if (cleaned) labeledRooms.push(cleaned);
+      }
+    }
+    if (labeledRooms.length > 0) {
+      return labeledRooms[0];
+    }
+
+    // 2. Also handle inline unseparated "Section: BSIT-3A Room: D414 Teacher: Cruz"
+    const inlineRoomMatch = raw.match(
+      /\b(?:room|rm\.?|location|loc\.?|venue)\s*[:\-]\s*([^,;|\n·•]+?)(?=\s+\b(?:section|sec\.?|teacher|instructor|faculty|prof\.?|professor|units?|type|schedule|days?|time)\s*[:\-]|$)/i
+    );
+    if (inlineRoomMatch && inlineRoomMatch[1]) {
+      const cleaned = cleanPiece(inlineRoomMatch[1]);
+      if (cleaned) return cleaned;
+    }
+
+    // 3. If the string contains non-room labeled segments (Section:/Teacher:/etc.), keep only unlabeled room-like segments
+    const hasNonRoomLabel = segments.some((seg) => NON_ROOM_KEY_RE.test(seg));
+    if (hasNonRoomLabel) {
+      const remaining = segments
+        .filter((seg) => !NON_ROOM_KEY_RE.test(seg))
+        .map((seg) => cleanPiece(seg))
+        .filter((seg) => seg && !/^(?:lecture|lec|laboratory|lab|hybrid|f2f|face[- ]to[- ]face)$/i.test(seg));
+      return remaining[0] || '';
+    }
+
+    // 4. Plain standalone room/location string (e.g. "D414", "L307", "Lab 2", "ZT33Am", "SVP 23")
+    return cleanPiece(raw);
+  };
+
+  const fromExplicit = parseCandidate(explicitRoom);
+  if (fromExplicit) return fromExplicit;
+  return parseCandidate(rawValue);
+}
+
+/**
  * Get a person's schedule entries for a given dayIndex (0=Mon..6=Sun), sorted by start time.
  */
 export function getEntriesForDay(person, dayIndex) {

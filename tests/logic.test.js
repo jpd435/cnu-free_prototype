@@ -15,6 +15,7 @@ import {
   formatDuration,
   formatDurationLong,
   parseScheduleTitle,
+  extractCleanRoomLocation,
   DAY_WINDOW_START,
   DAY_WINDOW_END,
   getTimeSlotFromTap,
@@ -37,6 +38,9 @@ import { renderBaseScreenContent } from '../src/screens/index.js';
 import { renderNowScreen } from '../src/screens/now.js';
 import { renderFriendsScreen } from '../src/screens/friends.js';
 import { renderMeScreen } from '../src/screens/me.js';
+import { renderOverlapScreen } from '../src/screens/overlap.js';
+import { renderClassFormScreen } from '../src/screens/my-schedule.js';
+import { renderOverlapFriendPickerSheet } from '../src/ui/sheet.js';
 import { renderPrivacySharingScreen } from '../src/screens/privacy-sharing.js';
 import { setClockPreset, setClockCustom } from '../src/clock.js';
 import { canSee } from '../src/privacy.js';
@@ -3720,6 +3724,114 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       } finally {
         globalThis.fetch = origFetch;
       }
+    });
+  });
+
+  describe('Systemwide UI debug & polish — Batch 1 fixes, room extraction, zero-friend overlap, and light/dark tokens', () => {
+    it('shows a clean empty-friends state on Overlap when friends.length === 0 with zero ALL 1 FREE or SHARED FREE WINDOWS suggestions', () => {
+      const clean = createProductionCleanState();
+      clean.user.entries = [
+        {
+          id: 'c1',
+          title: 'ITEC307 (D414)',
+          short: 'ITEC307',
+          detail: 'D414',
+          room: 'D414',
+          day: 1,
+          days: [1],
+          start: 9 * 60,
+          end: 10 * 60 + 30
+        }
+      ];
+
+      const data = selectOverlapViewData(clean);
+      expect(data.hasFriends).toBe(false);
+      expect(data.isSolo).toBe(true);
+      expect(data.windows).toEqual([]);
+      expect(data.bestWindow).toBeNull();
+      expect(data.selectedWindow).toBeNull();
+
+      const html = renderOverlapScreen(clean);
+      expect(html).toContain('data-bind="overlap-empty-friends"');
+      expect(html).toContain('No friends to compare yet');
+      expect(html).not.toContain('ALL 1 FREE');
+      expect(html).not.toContain('SHARED FREE WINDOWS');
+      expect(html).not.toContain('All 1 free');
+    });
+
+    it('never hardcodes "Search 10 friends..." in Compare Schedules sheet or any screen/UI source file', () => {
+      const sheetHtml = renderOverlapFriendPickerSheet(createSeedState());
+      expect(sheetHtml).not.toContain('Search 10 friends');
+      expect(sheetHtml).toContain('Search friends...');
+
+      const emptySheetHtml = renderOverlapFriendPickerSheet(createProductionCleanState());
+      expect(emptySheetHtml).not.toContain('Search 10 friends');
+      expect(emptySheetHtml).toContain('No friends added yet');
+
+      const dirs = ['src/screens', 'src/ui'];
+      for (const dir of dirs) {
+        for (const file of fs.readdirSync(path.resolve(dir))) {
+          if (!file.endsWith('.js')) continue;
+          const src = fs.readFileSync(path.resolve(dir, file), 'utf8');
+          expect(src).not.toContain('Search 10 friends');
+        }
+      }
+    });
+
+    it('strips Section/Teacher/Instructor metadata so LOCATION / ROOM holds only room/location', () => {
+      expect(extractCleanRoomLocation('Section: ZT33Am, Room: D414, Teacher: Prof. Cruz')).toBe('D414');
+      expect(extractCleanRoomLocation('Section: BSIT 3A | Rm: L307 | Instructor: Santos')).toBe('L307');
+      expect(extractCleanRoomLocation('Section: 3A, Teacher: Reyes')).toBe('');
+      expect(extractCleanRoomLocation('D414')).toBe('D414');
+      expect(extractCleanRoomLocation('SVP 23')).toBe('SVP 23');
+      expect(extractCleanRoomLocation('Section: ZT33Am · Lab', 'Lab 2')).toBe('Lab 2');
+
+      const normalized = normalizeGeminiOcrClasses([
+        {
+          subjectCode: 'ITEC307',
+          title: 'Web Systems',
+          detail: 'Section: BSIT-3A, Room: D414, Teacher: Prof. Cruz',
+          section: 'BSIT-3A',
+          instructor: 'Prof. Cruz',
+          days: ['MW'],
+          startTime: '9:00 AM',
+          endTime: '10:30 AM',
+          needsReview: false
+        }
+      ]);
+      expect(normalized).toHaveLength(1);
+      expect(normalized[0].room).toBe('D414');
+      expect(normalized[0].detail).toBe('D414');
+
+      // Opening Edit Class form on an entry with raw Section/Teacher metadata renders clean room only
+      const state = createSeedState();
+      state.ui.classFormMode = 'edit';
+      state.ui.classForm = {
+        activity: 'ITEC307',
+        room: 'Section: BSIT-3A, Room: D414, Teacher: Prof. Cruz',
+        days: [0, 2],
+        starts: '09:00',
+        ends: '10:30',
+        repeat: 'weekly',
+        notes: ''
+      };
+      const formHtml = renderClassFormScreen(state);
+      expect(formHtml).toContain('value="D414"');
+      expect(formHtml).not.toContain('Section: BSIT-3A');
+      expect(formHtml).not.toContain('Teacher: Prof. Cruz');
+    });
+
+    it('enforces circular day-picker CSS, generous dialog sizing, full-height schedule layout, and complete light/dark mode CSS tokens', () => {
+      const css = fs.readFileSync(path.resolve('src/styles.css'), 'utf8');
+      expect(css).toMatch(/\.weekday-pill\s*\{[\s\S]*aspect-ratio:\s*1\s*\/\s*1/);
+      expect(css).toMatch(/\.weekday-pill\s*\{[\s\S]*border-radius:\s*9999px/);
+      expect(css).toContain('.my-schedule-screen');
+      expect(css).toContain('.schedule-grid-card');
+      expect(css).toContain('.dialog-actions');
+      expect(css).toContain('--busy-hatch:');
+      expect(css).toContain('[data-theme="dark"] .icon-btn');
+      expect(css).toContain('[data-theme="dark"] .weekday-pill.active');
+      expect(css).toContain('[data-theme="dark"] .seg-btn.active');
     });
   });
 });

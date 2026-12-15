@@ -26,7 +26,8 @@ import {
   getEntriesForDay,
   computeFreeIntervals,
   formatRange,
-  formatDuration
+  formatDuration,
+  extractCleanRoomLocation
 } from '../time.js';
 import { validateClassEntry } from '../validators.js';
 import { canPopCurrentStack } from '../router.js';
@@ -41,7 +42,7 @@ export function renderMyScheduleScreen(state, modeOverride = null) {
   const showBack = canPopCurrentStack();
 
   return `
-    <div class="screen-scroll" data-screen-id="${mode === 'day' ? '37' : '8'}">
+    <div class="screen-scroll my-schedule-screen" data-screen-id="${mode === 'day' ? '37' : '8'}">
       <div class="top-bar" style="padding-bottom:2px;">
         ${
           showBack
@@ -77,7 +78,7 @@ export function renderMyScheduleScreen(state, modeOverride = null) {
         </div>
       </div>
 
-      <div class="stack-gap">
+      <div class="stack-gap my-schedule-stack">
         ${
           mode === 'week'
             ? renderMyWeekBody(state, currentNow, weekDates)
@@ -95,14 +96,14 @@ function renderMyWeekBody(state, currentNow, weekDates = getWeekDates(currentNow
   const highlightId = state.ui.highlightClassId;
 
   return `
-    <div class="card card-pad" style="padding:12px;">
+    <div class="card card-pad schedule-grid-card" style="padding:12px;">
       <div class="week-grid-header">
         <div></div>
         ${weekDates.map(
           (d) => `<div class="${d.dayIndex === currentNow.dayIndex ? 'today' : ''}">${d.letter}<br>${d.num}</div>`
         ).join('')}
       </div>
-      <div class="timeline-scroll" data-timeline-scroll="my-week" style="max-height:360px; overflow-y:auto;">
+      <div class="timeline-scroll schedule-grid-scroll" data-timeline-scroll="my-week">
         <div class="week-grid-body" style="height:640px;">
           <div class="week-hours">
             ${TIMELINE_HOUR_LABELS.map((lbl) => `<span>${lbl}</span>`).join('')}
@@ -132,10 +133,8 @@ function renderMyWeekBody(state, currentNow, weekDates = getWeekDates(currentNow
                     return `
                       <button
                         type="button"
-                        class="wk-block busy"
-                        style="top:${top.toFixed(1)}%; height:${h.toFixed(1)}%; width:calc(100% - 4px); border:${
-                          isHighlighted ? '2px solid #0B1B16' : 'none'
-                        }; text-align:left;"
+                        class="wk-block busy${isHighlighted ? ' is-highlighted' : ''}"
+                        style="top:${top.toFixed(1)}%; height:${h.toFixed(1)}%; width:calc(100% - 4px); text-align:left;"
                         data-action="open-edit-class"
                         data-class-id="${escapeHtml(e.id)}"
                         data-return-to="8"
@@ -174,8 +173,8 @@ function renderMyWeekBody(state, currentNow, weekDates = getWeekDates(currentNow
       </div>
     </div>
 
-    <div class="card card-pad row" style="padding:12px 16px;">
-      <div class="avatar avatar-sm av-mint" style="color:#073D22;">${ICONS.camera}</div>
+    <div class="card card-pad row" style="padding:12px 16px; flex-shrink:0;">
+      <div class="avatar avatar-sm av-mint" style="color:var(--free-bright-text);">${ICONS.camera}</div>
       <div class="row-body">
         <div class="row-title">Import from photo</div>
         <div class="row-sub">Scan your registrar timetable</div>
@@ -194,7 +193,7 @@ function renderMyDayBody(state, dayIndex, dayMeta, currentNow, weekDates = getWe
   const nowPct = Math.max(0, Math.min(100, ((currentNow.minutes - canvasStart) / canvasSpan) * 100));
 
   return `
-    <div class="day-strip" style="padding:0;" role="tablist" aria-label="Select day">
+    <div class="day-strip" style="padding:0 16px; flex-shrink:0;" role="tablist" aria-label="Select day">
       ${weekDates.map((d) => {
         const active = d.dayIndex === dayIndex;
         const isToday = d.dayIndex === currentNow.dayIndex;
@@ -208,14 +207,14 @@ function renderMyDayBody(state, dayIndex, dayMeta, currentNow, weekDates = getWe
           >
             <span class="d-let">${d.letter}</span>
             <span class="d-num">${d.num}</span>
-            <span class="d-dot" style="${isToday && !active ? 'background:#1FB86B;' : ''}"></span>
+            <span class="d-dot" style="${isToday && !active ? 'background:var(--free-outline);' : ''}"></span>
           </button>
         `;
       }).join('')}
     </div>
 
-    <div class="card card-pad">
-      <div class="timeline-scroll" data-timeline-scroll="my-day" style="max-height:340px; overflow-y:auto;">
+    <div class="card card-pad schedule-grid-card">
+      <div class="timeline-scroll schedule-grid-scroll" data-timeline-scroll="my-day">
         <div class="timeline-wrap" style="height:700px;">
           <div class="timeline-hours">
             ${TIMELINE_HOUR_LABELS.map((lbl) => `<span>${lbl}</span>`).join('')}
@@ -299,8 +298,8 @@ function renderMyDayBody(state, dayIndex, dayMeta, currentNow, weekDates = getWe
       </div>
     </div>
 
-    <div class="card card-pad row" style="padding:12px 16px;">
-      <div class="avatar avatar-sm av-mint" style="color:#073D22;">${ICONS.camera}</div>
+    <div class="card card-pad row" style="padding:12px 16px; flex-shrink:0;">
+      <div class="avatar avatar-sm av-mint" style="color:var(--free-bright-text);">${ICONS.camera}</div>
       <div class="row-body">
         <div class="row-title">Import from photo</div>
         <div class="row-sub">Scan your registrar timetable</div>
@@ -349,11 +348,13 @@ export function renderClassFormScreen(state) {
       ? 'Confirm class time'
       : 'Add a class';
 
+  const displayRoom = extractCleanRoomLocation(form.room || '');
+
   return `
     <div class="screen-scroll no-nav" data-screen-id="9">
       <div class="top-bar">
         <button type="button" class="back-btn" data-action="cancel-class-form">Cancel</button>
-        <span style="font-size:13px; font-weight:700; color:#5A6862;">BUSY BLOCK</span>
+        <span class="eyebrow">BUSY BLOCK</span>
         <span style="width:48px;"></span>
       </div>
 
@@ -382,22 +383,21 @@ export function renderClassFormScreen(state) {
               id="class-room"
               type="text"
               class="field-input"
-              value="${escapeHtml(form.room)}"
-              placeholder="Optional"
+              value="${escapeHtml(displayRoom)}"
+              placeholder="e.g. D414 or Lab 2 (Optional)"
               data-field="class-room"
             />
           </div>
 
           <div class="form-group">
             <label class="field-label">DAYS</label>
-            <div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px;" role="group" aria-label="Select days of week">
+            <div class="weekday-picker-row" role="group" aria-label="Select days of week">
               ${WEEKDAY_LETTER.map((letter, idx) => {
                 const selected = (form.days || []).includes(idx);
                 return `
                   <button
                     type="button"
                     class="weekday-pill ${selected ? 'active' : ''}"
-                    style="width:100%;"
                     aria-label="${WEEKDAY_FULL[idx]}"
                     aria-pressed="${selected}"
                     data-action="toggle-class-day"
@@ -485,7 +485,7 @@ export function renderClassFormScreen(state) {
                 <button
                   type="button"
                   class="btn-secondary"
-                  style="color:#B3261E;"
+                  style="color:var(--danger);"
                   data-action="prompt-delete-class"
                 >Delete class</button>
               `
