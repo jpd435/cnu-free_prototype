@@ -21,7 +21,15 @@ import {
   getWeekDates,
   getWeekRangeLabel
 } from '../src/time.js';
-import { copyToClipboard, shareInviteLink, isUserCancellation, pickTimetablePhoto } from '../src/native.js';
+import {
+  copyToClipboard,
+  shareInviteLink,
+  isUserCancellation,
+  pickTimetablePhoto,
+  resolveSupportedOcrMimeType,
+  PICKER_FOCUS_CANCEL_DELAY_MS,
+  UNSUPPORTED_OCR_FILE_ERROR
+} from '../src/native.js';
 import { scanTimetableImage, analyzeOcrDraftsForReview } from '../src/ocr-mock.js';
 import { signInWithGoogle, isGoogleSignInConfigured, resolveGoogleClientId, resetGoogleScriptLoaderForTest } from '../src/auth-google.js';
 import { selectOverlapViewData } from '../src/store.js';
@@ -3550,6 +3558,168 @@ describe('CNU Free V2 — Addendum B Real Roster & Live Schedule Engine', () => 
       expect(relBAfter.res.getBody().incomingRequests).toHaveLength(0);
       expect(relBAfter.res.getBody().friends).toHaveLength(1);
       expect(relBAfter.res.getBody().friends[0].username).toBe('sender_a');
+    });
+  });
+
+  describe('OCR reliability hardening — models/ prefix, OCR_TIMEOUT_MS, thought-only truncation, unsupported MIME rejection, and picker grace delay', () => {
+    it('strips leading models/ from GEMINI_MODEL, preserves thinkingBudget: 0, honors OCR_TIMEOUT_MS, and does not parse thought-only truncated responses', async () => {
+      await resetDatabase();
+      const mockReqRes = (method, url, body = null, extraHeaders = {}) => {
+        const rawBody = body ? JSON.stringify(body) : '';
+        const req = {
+          method,
+          url,
+          headers: { ...extraHeaders },
+          on(ev, cb) {
+            if (ev === 'data' && rawBody) cb(Buffer.from(rawBody, 'utf8'));
+            if (ev === 'end') cb();
+          }
+        };
+        let status = 200;
+        let raw = '';
+        const res = {
+          writeHead(code) { status = code; },
+          end(chunk) { raw = chunk ? String(chunk) : ''; },
+          getStatus() { return status; },
+          getBody() { return raw ? JSON.parse(raw) : null; }
+        };
+        return { req, res };
+      };
+
+      const reg = mockReqRes('POST', '/api/auth/register', {
+        firstName: 'Ocr',
+        lastName: 'Tester',
+        username: 'ocrhardening1',
+        password: 'Password123!'
+      });
+      await handleApiRequest(reg.req, reg.res);
+      const authHeader = { authorization: `Bearer ${reg.res.getBody().token}` };
+      const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+      const prevKey = process.env.GEMINI_API_KEY;
+      const prevModel = process.env.GEMINI_MODEL;
+      const prevTimeout = process.env.OCR_TIMEOUT_MS;
+      const origFetch = globalThis.fetch;
+
+      try {
+        process.env.GEMINI_API_KEY = 'test-key-prefix';
+        process.env.GEMINI_MODEL = 'models/gemini-2.5-flash';
+        process.env.OCR_TIMEOUT_MS = '35000';
+
+        let capturedUrl = '';
+        let capturedPayload = null;
+        globalThis.fetch = async (url, init) => {
+          capturedUrl = url;
+          capturedPayload = JSON.parse(init.body);
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [
+                {
+                  finishReason: 'STOP',
+                  content: {
+                    parts: [
+                      { thought: true, text: 'Examining schedule...' },
+                      {
+                        text: '```json\n{"classes":[{"title":"ITMC311","detail":"Lab 1","days":["TTh","FRI","SAT"],"startTime":"10:30 AM","endTime":"12:00NN","needsReview":false}]}\n```'
+                      }
+                    ]
+                  }
+                }
+              ]
+            })
+          };
+        };
+
+        const okCall = mockReqRes(
+          'POST',
+          '/api/ocr/import',
+          { mimeType: 'image/png', imageBase64: tinyPngB64 },
+          authHeader
+        );
+        await handleApiRequest(okCall.req, okCall.res);
+        expect(okCall.res.getStatus()).toBe(200);
+        expect(capturedUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent');
+        expect(capturedPayload.generationConfig.thinkingConfig).toEqual({ thinkingBudget: 0 });
+        expect(okCall.res.getBody().model).toBe('gemini-2.5-flash');
+        expect(okCall.res.getBody().drafts[0]).toMatchObject({
+          days: [1, 3, 4, 5],
+          start: 630,
+          end: 720
+        });
+
+        // Thought-only candidate with MAX_TOKENS must return 422 OCR_TRUNCATED (never parse thought prose)
+        globalThis.fetch = async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [
+              {
+                finishReason: 'MAX_TOKENS',
+                content: {
+                  parts: [
+                    { thought: true, text: '{"classes":[{"title":"FAKE_THOUGHT_CLASS","days":["M"],"startTime":"9:00 AM","endTime":"10:00 AM","needsReview":false}]}' }
+                  ]
+                }
+              }
+            ]
+          })
+        });
+
+        const truncCall = mockReqRes(
+          'POST',
+          '/api/ocr/import',
+          { mimeType: 'image/png', imageBase64: tinyPngB64 },
+          authHeader
+        );
+        await handleApiRequest(truncCall.req, truncCall.res);
+        expect(truncCall.res.getStatus()).toBe(422);
+        expect(truncCall.res.getBody().code).toBe('OCR_TRUNCATED');
+      } finally {
+        globalThis.fetch = origFetch;
+        if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+        else process.env.GEMINI_API_KEY = prevKey;
+        if (prevModel === undefined) delete process.env.GEMINI_MODEL;
+        else process.env.GEMINI_MODEL = prevModel;
+        if (prevTimeout === undefined) delete process.env.OCR_TIMEOUT_MS;
+        else process.env.OCR_TIMEOUT_MS = prevTimeout;
+      }
+    });
+
+    it('rejects unsupported non-image/non-PDF files explicitly without mislabeling as image/jpeg and keeps picker grace delay >= 2000ms', async () => {
+      expect(PICKER_FOCUS_CANCEL_DELAY_MS).toBeGreaterThanOrEqual(2000);
+      expect(resolveSupportedOcrMimeType('image/png', 'sched.png')).toBe('image/png');
+      expect(resolveSupportedOcrMimeType('application/pdf', 'cor.pdf')).toBe('application/pdf');
+      expect(resolveSupportedOcrMimeType('', 'cor.pdf')).toBe('application/pdf');
+      expect(resolveSupportedOcrMimeType('text/plain', 'notes.txt')).toBeNull();
+      expect(resolveSupportedOcrMimeType('image/gif', 'anim.gif')).toBeNull();
+      expect(resolveSupportedOcrMimeType('', 'schedule.docx')).toBeNull();
+
+      const badBlob = new Blob(['plain text schedule'], { type: 'text/plain' });
+      badBlob.name = 'notes.txt';
+      const pickedBad = await pickTimetablePhoto('PROMPT', { testFile: badBlob });
+      expect(pickedBad.ok).toBe(false);
+      expect(pickedBad.cancelled).toBe(false);
+      expect(pickedBad.error).toBe(UNSUPPORTED_OCR_FILE_ERROR);
+
+      // Client scanTimetableImage also rejects unsupported MIME before calling fetch
+      let fetchCalled = false;
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = async () => {
+        fetchCalled = true;
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      };
+      try {
+        const badScan = await scanTimetableImage({
+          image: { base64: Buffer.from('gif').toString('base64'), mimeType: 'image/gif', fileSize: 10 }
+        });
+        expect(badScan.ok).toBe(false);
+        expect(badScan.code).toBe('OCR_UNSUPPORTED_MIME');
+        expect(fetchCalled).toBe(false);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
     });
   });
 });

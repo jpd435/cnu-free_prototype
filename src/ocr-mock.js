@@ -191,15 +191,35 @@ export async function scanTimetableImage({
     };
   }
 
+  const ALLOWED_CLIENT_OCR_MIME_TYPES = new Set([
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'image/heic',
+    'image/heif',
+    'application/pdf'
+  ]);
+
   const imageBase64 = String(image?.base64 || image?.imageBase64 || '').trim();
   const rawMime = String(image?.mimeType || image?.file?.type || '').trim().toLowerCase();
   const isPdfName = String(image?.filename || image?.file?.name || '').toLowerCase().endsWith('.pdf');
   const mimeType =
-    rawMime === 'application/pdf' || isPdfName
+    rawMime === 'application/pdf' || (!rawMime && isPdfName)
       ? 'application/pdf'
       : rawMime === 'image/jpg'
       ? 'image/jpeg'
       : rawMime || 'image/jpeg';
+
+  if (!ALLOWED_CLIENT_OCR_MIME_TYPES.has(mimeType)) {
+    return {
+      ok: false,
+      cancelled: false,
+      code: 'OCR_UNSUPPORTED_MIME',
+      error: 'Unsupported file format. Upload a PNG, JPG, WebP, HEIC, or PDF timetable (max 3 MB).',
+      drafts: [],
+      image
+    };
+  }
 
   if (!imageBase64) {
     return {

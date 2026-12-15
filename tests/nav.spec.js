@@ -959,4 +959,111 @@ test.describe('CNU Free V2 — Canonical Navigation & Addendum B Acceptance Suit
       await ctxB.close();
     }
   });
+
+  test('18. Timetable OCR E2E — rejects unsupported file, surfaces 504 timeout on Screen 25, and renders 12:00NN review on Screen 4', async ({ page }) => {
+    const uname = `ocre2e_${Date.now().toString(36)}`;
+    const tinyPngBuffer = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64'
+    );
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+
+    // Sign up fresh account so "Add your timetable" opens Screen 28
+    await page.locator('[data-action="open-auth-create"]').click();
+    await page.locator('[data-field="auth-firstName"]').fill('Kira');
+    await page.locator('[data-field="auth-lastName"]').fill('Tan');
+    await page.locator('[data-field="auth-username"]').fill(uname);
+    await page.locator('[data-field="auth-password"]').fill('Password123!');
+    await page.locator('[data-action="submit-auth-form"]').click();
+    await expect(page.locator('[data-screen-id="1"]')).toBeVisible();
+
+    await page.locator('[data-action="open-import-timetable"]').first().click();
+    await expect(page.locator('[data-screen-id="28"]')).toBeVisible();
+
+    // 1. Unsupported .txt file rejected client-side without hitting /api/ocr/import
+    let ocrApiCalls = 0;
+    await page.route('**/api/ocr/import', async (route) => {
+      ocrApiCalls += 1;
+      await route.fulfill({
+        status: 504,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: false,
+          code: 'OCR_TIMEOUT',
+          error: 'Timetable OCR timed out. Please try a smaller or clearer file.'
+        })
+      });
+    });
+
+    const [badChooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.locator('[data-action="pick-timetable-photo"][data-source="PHOTOS"]').click()
+    ]);
+    await badChooser.setFiles({
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('not an image')
+    });
+    await expect(page.locator('[data-screen-id="28"] .auth-inline-error')).toContainText('Unsupported file format');
+    expect(ocrApiCalls).toBe(0);
+
+    // 2. Valid PNG hitting 504 timeout transitions cleanly to Screen 25 with readable timeout message
+    const [timeoutChooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.locator('[data-action="pick-timetable-photo"][data-source="PHOTOS"]').click()
+    ]);
+    await timeoutChooser.setFiles({
+      name: 'timetable.png',
+      mimeType: 'image/png',
+      buffer: tinyPngBuffer
+    });
+    await expect(page.locator('[data-screen-id="25"]')).toBeVisible();
+    await expect(page.locator('[data-bind="ocr-error-message"]')).toContainText('Timetable OCR timed out');
+    expect(ocrApiCalls).toBe(1);
+
+    // Return to Screen 28 and test successful 12:00NN extraction
+    await page.locator('[data-action="retake-timetable-photo"]').click();
+    await expect(page.locator('[data-screen-id="28"]')).toBeVisible();
+
+    await page.unroute('**/api/ocr/import');
+    await page.route('**/api/ocr/import', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          model: 'gemini-2.5-flash',
+          drafts: [
+            {
+              id: 'ocr-1',
+              title: 'ITEC307 (ZT33Am)',
+              short: 'ITEC307',
+              detail: 'ZT33Am',
+              days: [0, 2],
+              start: 630,
+              end: 720,
+              needsReview: false,
+              flag: null
+            }
+          ]
+        })
+      });
+    });
+
+    const [okChooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.locator('[data-action="pick-timetable-photo"][data-source="PHOTOS"]').click()
+    ]);
+    await okChooser.setFiles({
+      name: 'portal_schedule.png',
+      mimeType: 'image/png',
+      buffer: tinyPngBuffer
+    });
+    await expect(page.locator('[data-screen-id="4"]')).toBeVisible();
+    await expect(page.locator('#phoneFrame')).toContainText('1 FOUND · 0 TO CHECK');
+    await expect(page.locator('#phoneFrame')).toContainText('ITEC307');
+    await expect(page.locator('#phoneFrame')).toContainText('12:00 PM');
+  });
 });

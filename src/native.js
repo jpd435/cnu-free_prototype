@@ -322,10 +322,21 @@ export async function shareInviteLink({
    -------------------------------------------------------------------------- */
 export const MAX_OCR_PDF_BYTES = 3 * 1024 * 1024;
 export const MAX_OCR_FILE_BYTES = MAX_OCR_PDF_BYTES;
+export const PICKER_FOCUS_CANCEL_DELAY_MS = 2500;
 export const PDF_TOO_LARGE_ERROR =
   'This PDF is too large (max 3 MB). Export a smaller schedule PDF or upload a screenshot instead.';
 export const IMAGE_TOO_LARGE_ERROR =
   'This image is too large (max 3 MB). Crop or compress the screenshot and try again.';
+export const UNSUPPORTED_OCR_FILE_ERROR =
+  'Unsupported file format. Upload a PNG, JPG, WebP, HEIC, or PDF timetable (max 3 MB).';
+
+const SUPPORTED_RASTER_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif'
+]);
 
 function isPdfFile(rawType = '', filename = '') {
   const lower = String(rawType || '').trim().toLowerCase();
@@ -334,25 +345,37 @@ function isPdfFile(rawType = '', filename = '') {
   return ext === 'pdf';
 }
 
-function normalizeImageMimeType(rawType, filename = '') {
+export function resolveSupportedOcrMimeType(rawType, filename = '') {
   const lower = String(rawType || '').trim().toLowerCase();
-  if (isPdfFile(lower, filename)) return 'application/pdf';
+  const hasExt = String(filename || '').includes('.');
+  const ext = hasExt ? String(filename || '').split('.').pop()?.toLowerCase() || '' : '';
+
+  if (lower === 'application/pdf') return 'application/pdf';
   if (lower === 'image/jpg') return 'image/jpeg';
-  if (['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'].includes(lower)) {
-    return lower;
+  if (SUPPORTED_RASTER_MIME_TYPES.has(lower)) return lower;
+
+  // Reject explicitly non-empty unsupported MIME types instead of mislabeling as image/jpeg
+  if (lower) {
+    return null;
   }
-  const ext = String(filename || '').split('.').pop()?.toLowerCase() || '';
+
+  // Fallback to filename extension when browser omits file.type
+  if (ext === 'pdf') return 'application/pdf';
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
   if (ext === 'png') return 'image/png';
   if (ext === 'webp') return 'image/webp';
   if (ext === 'heic') return 'image/heic';
   if (ext === 'heif') return 'image/heif';
-  return 'image/jpeg';
+
+  // Anonymous blobs without MIME type or file extension default to JPEG (camera captures)
+  if (!ext) return 'image/jpeg';
+  return null;
 }
 
-const MAX_RASTER_DIMENSION = 1280;
-const RASTER_COMPRESS_THRESHOLD_BYTES = 250 * 1024;
+export const MAX_RASTER_DIMENSION = 1280;
+export const RASTER_COMPRESS_THRESHOLD_BYTES = 250 * 1024;
 
-function compressRasterDataUrlInBrowser(dataUrl, mimeType) {
+export function compressRasterDataUrlInBrowser(dataUrl, mimeType, { maxDimension = MAX_RASTER_DIMENSION, quality = 0.8 } = {}) {
   if (
     typeof document === 'undefined' ||
     typeof Image === 'undefined' ||
@@ -370,32 +393,40 @@ function compressRasterDataUrlInBrowser(dataUrl, mimeType) {
           resolve(null);
           return;
         }
-        const maxSide = Math.max(w, h);
-        const scale = maxSide > MAX_RASTER_DIMENSION ? MAX_RASTER_DIMENSION / maxSide : 1;
-        const targetW = Math.max(1, Math.round(w * scale));
-        const targetH = Math.max(1, Math.round(h * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(null);
-          return;
+        const renderToJpeg = (dimLimit, q) => {
+          const maxSide = Math.max(w, h);
+          const scale = maxSide > dimLimit ? dimLimit / maxSide : 1;
+          const targetW = Math.max(1, Math.round(w * scale));
+          const targetH = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return null;
+          // Fill white behind transparent PNG screenshots so dark timetable text stays legible in JPEG
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const compressedUrl = canvas.toDataURL('image/jpeg', q);
+          if (!compressedUrl || !compressedUrl.includes(',')) return null;
+          const compressedBase64 = compressedUrl.split(',')[1];
+          const compressedBytes = Math.floor((compressedBase64.length * 3) / 4);
+          return {
+            base64: compressedBase64,
+            mimeType: 'image/jpeg',
+            dataUrl: compressedUrl,
+            fileSize: compressedBytes
+          };
+        };
+
+        let result = renderToJpeg(maxDimension, quality);
+        if (result && result.fileSize > MAX_OCR_FILE_BYTES) {
+          const smaller = renderToJpeg(Math.min(maxDimension, 1024), 0.65);
+          if (smaller && smaller.fileSize < result.fileSize) {
+            result = smaller;
+          }
         }
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        const compressedUrl = canvas.toDataURL('image/jpeg', 0.8);
-        if (!compressedUrl || !compressedUrl.includes(',')) {
-          resolve(null);
-          return;
-        }
-        const compressedBase64 = compressedUrl.split(',')[1];
-        const compressedBytes = Math.floor((compressedBase64.length * 3) / 4);
-        resolve({
-          base64: compressedBase64,
-          mimeType: 'image/jpeg',
-          dataUrl: compressedUrl,
-          fileSize: compressedBytes
-        });
+        resolve(result);
       } catch (_e) {
         resolve(null);
       }
@@ -410,7 +441,11 @@ async function readBlobAsBase64(file) {
     return { base64: '', mimeType: 'image/jpeg', dataUrl: '', isPdf: false, fileSize: 0 };
   }
 
-  const pdfSelected = isPdfFile(file.type, file.name);
+  const initialMime = resolveSupportedOcrMimeType(file.type, file.name);
+  if (!initialMime) {
+    throw new Error(UNSUPPORTED_OCR_FILE_ERROR);
+  }
+  const pdfSelected = initialMime === 'application/pdf';
   const rawSize = typeof file.size === 'number' ? file.size : 0;
   if (pdfSelected && rawSize > MAX_OCR_FILE_BYTES) {
     throw new Error(PDF_TOO_LARGE_ERROR);
@@ -424,7 +459,11 @@ async function readBlobAsBase64(file) {
         const dataUrl = typeof reader.result === 'string' ? reader.result : '';
         const headerMime = dataUrl.match(/^data:([^;]+);base64,/i)?.[1] || '';
         const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
-        const mimeType = normalizeImageMimeType(file.type || headerMime, file.name);
+        const mimeType = resolveSupportedOcrMimeType(file.type || headerMime, file.name);
+        if (!mimeType) {
+          reject(new Error(UNSUPPORTED_OCR_FILE_ERROR));
+          return;
+        }
         const isPdf = mimeType === 'application/pdf';
         const decodedBytes = rawSize || Math.floor((base64.length * 3) / 4);
         resolve({ base64, mimeType, dataUrl, isPdf, fileSize: decodedBytes });
@@ -462,15 +501,15 @@ async function readBlobAsBase64(file) {
   }
 
   // Fallback for Node/Vitest environments where FileReader is unavailable
-  const mimeType = normalizeImageMimeType(file.type, file.name);
+  const mimeType = initialMime;
   const isPdf = mimeType === 'application/pdf';
   let base64 = '';
   let byteLength = rawSize;
   if (typeof file.arrayBuffer === 'function') {
     const ab = await file.arrayBuffer();
     byteLength = ab.byteLength;
-    if (isPdf && byteLength > MAX_OCR_PDF_BYTES) {
-      throw new Error(PDF_TOO_LARGE_ERROR);
+    if (byteLength > MAX_OCR_FILE_BYTES) {
+      throw new Error(isPdf ? PDF_TOO_LARGE_ERROR : IMAGE_TOO_LARGE_ERROR);
     }
     if (typeof Buffer !== 'undefined') {
       base64 = Buffer.from(ab).toString('base64');
@@ -534,7 +573,7 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
         source: source === 'CAMERA' ? 'CAMERA' : source === 'PHOTOS' ? 'PHOTOS' : 'PROMPT'
       });
       const format = String(photo?.format || 'jpeg').toLowerCase();
-      const mimeType = normalizeImageMimeType(`image/${format}`, `timetable.${format}`);
+      const mimeType = resolveSupportedOcrMimeType(`image/${format}`, `timetable.${format}`) || 'image/jpeg';
       const base64 = String(photo?.base64String || '').replace(/^data:[^;]+;base64,/i, '');
       const previewUrl = base64 ? `data:${mimeType};base64,${base64}` : (photo?.webPath || '');
       return {
@@ -567,7 +606,13 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
       document.body.appendChild(input);
 
       let resolved = false;
+      let changeStarted = false;
+      let focusTimer = null;
       const cleanup = () => {
+        if (focusTimer) {
+          clearTimeout(focusTimer);
+          focusTimer = null;
+        }
         if (input.parentNode) {
           input.parentNode.removeChild(input);
         }
@@ -584,6 +629,11 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
       };
 
       input.addEventListener('change', async () => {
+        changeStarted = true;
+        if (focusTimer) {
+          clearTimeout(focusTimer);
+          focusTimer = null;
+        }
         const file = input.files && input.files[0];
         if (!file) {
           finish({ ok: false, cancelled: true });
@@ -623,11 +673,13 @@ export async function pickTimetablePhoto(source = 'PROMPT', options = {}) {
       });
 
       const onFocusCheck = () => {
-        setTimeout(() => {
-          if (!resolved && (!input.files || input.files.length === 0)) {
+        if (focusTimer) clearTimeout(focusTimer);
+        focusTimer = setTimeout(() => {
+          focusTimer = null;
+          if (!resolved && !changeStarted && (!input.files || input.files.length === 0)) {
             finish({ ok: false, cancelled: true });
           }
-        }, 500);
+        }, PICKER_FOCUS_CANCEL_DELAY_MS);
       };
 
       if (typeof window !== 'undefined') {

@@ -108,7 +108,7 @@ const GEMINI_OCR_SYSTEM_INSTRUCTION =
   'Ignore student info, IDs, units, TOTAL UNITS, fees, exam dates, BREAK/vacant rows, logos, and phone status bars. ' +
   'Never guess unreadable values: leave missing fields empty and set needsReview=true with a short flagReason. ' +
   'Do not silently fix O/0 or I/1 confusables; keep exact text and set needsReview=true. ' +
-  'Support M,T,W,TH,F,S,MW,TW,MWF,TTH, full day names, 12h/24h, 12:00NN, TBA, and grid side-axis times. ' +
+  'Support M,T,W,TH,F,S,MW,TW,MWF,TTH,FRI,SAT,SUN, full day names, 12h/24h, 12:00NN (noon=720 min), TBA, and grid side-axis times. ' +
   'If AM/PM is missing/ambiguous, set amPmAmbiguous=true and needsReview=true.';
 
 const GEMINI_OCR_RESPONSE_SCHEMA = {
@@ -1420,7 +1420,8 @@ export async function handleApiRequest(req, res) {
       });
     }
 
-    const model = String(process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash';
+    const rawModel = String(process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+    const model = rawModel.replace(/^models\//i, '').trim() || 'gemini-2.5-flash';
     const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
     const generationConfig = {
@@ -1433,6 +1434,12 @@ export async function handleApiRequest(req, res) {
       generationConfig.thinkingConfig = { thinkingBudget: 0 };
     }
 
+    const envOcrTimeout = Number(process.env.OCR_TIMEOUT_MS);
+    const ocrTimeoutSignal =
+      Number.isFinite(envOcrTimeout) && envOcrTimeout >= 1000 && envOcrTimeout <= 55000
+        ? AbortSignal.timeout(envOcrTimeout)
+        : AbortSignal.timeout(50000);
+
     let geminiRes;
     try {
       geminiRes = await fetch(geminiUrl, {
@@ -1441,7 +1448,7 @@ export async function handleApiRequest(req, res) {
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey
         },
-        signal: AbortSignal.timeout(50000),
+        signal: ocrTimeoutSignal,
         body: JSON.stringify({
           systemInstruction: {
             parts: [{ text: GEMINI_OCR_SYSTEM_INSTRUCTION }]
@@ -1526,8 +1533,8 @@ export async function handleApiRequest(req, res) {
 
     const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
     const outputParts = parts.filter((p) => p && !p.thought && typeof p.text === 'string');
-    const rawText = (outputParts.length > 0 ? outputParts : parts)
-      .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+    const rawText = outputParts
+      .map((p) => p.text)
       .join('')
       .trim();
 
